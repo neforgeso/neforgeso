@@ -6,7 +6,14 @@ Rules for working in this repository. This file is public: nothing personal goes
 
 neforgeso – the library that does not forget. A falkOSS project.
 The idea is in the [whitepaper](https://github.com/neforgeso/whitepaper), the protocol between nodes in `docs/protocol.md` (draft).
-There is no code yet.
+The code is the first cut of a node: one device and copies in folders, no network.
+
+| Crate | What |
+|---|---|
+| `neforgeso-core` | the protocol without files and network: works, catalogues, states, keys, the rules for following |
+| `neforgeso-store` | the folder of the protocol (8.1) |
+| `neforgeso-service` | every command and query; interfaces use only this one |
+| `neforgeso` | the program `nefo` |
 
 ## Practices
 
@@ -43,4 +50,8 @@ here, one point per rule with its reason.
 
 ## Checks
 
-<!-- OPEN: format, lints, tests. -->
+- `cargo fmt --check`, `cargo clippy --locked --all-targets` and `cargo test --locked`; `cargo deny check`; `scripts/check-age.py` after a
+  change of `Cargo.lock`.
+- Tests never touch the system's key store: `Secrets::Folder`, or `NEFO_KEYS` for the program.
+- `crates/neforgeso-core/tests/vectors.json` is written by an ignored test (`write_vectors`), only when a case is added.
+- Where the protocol leaves something open, the code says so in a comment with **OPEN**; `docs/protocol.md` changes only after consultation with the maintainer.

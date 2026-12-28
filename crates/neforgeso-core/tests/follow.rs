@@ -1,0 +1,517 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What a reader takes over and what it refuses, played through with a keeper, a thief and a stale copy.
+
+use std::{collections::BTreeMap, fs};
+
+use kernoid_core::{
+    Sha256Hash,
+    log::{Clock, Event},
+};
+use kernoid_crypt::{
+    pq::HybridKeys,
+    signed::{Signed, device_of},
+};
+use neforgeso_core::{
+    Source,
+    catalogue::{Catalogue, Class, ContentError, Entry, Right},
+    follow::{Followed, Head, Outcome, Refused, follow},
+    keys::Keys,
+    list::{ListError, Published, State, change_key, found, publish},
+};
+use serde_json::{Map, Value, json};
+
+const NOW: u64 = 1_800_000_000_000;
+
+#[derive(Default, Clone)]
+struct Memory(BTreeMap<Sha256Hash, Vec<u8>>);
+
+impl Source for Memory {
+    fn signed(&self, id: &Sha256Hash) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.0.get(id).cloned())
+    }
+    fn bytes(&self, hash: &Sha256Hash) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.0.get(hash).cloned())
+    }
+}
+
+impl Memory {
+    fn keep(&mut self, signed: &Signed) -> Sha256Hash {
+        self.0.insert(signed.id(), signed.to_canonical());
+        signed.id()
+    }
+}
+
+fn keys(seed: u8) -> HybridKeys {
+    HybridKeys::from_seed(neforgeso_core::DOMAIN, [seed; 32])
+}
+
+fn entry(name: &str) -> Entry {
+    Entry {
+        work: Sha256Hash::of(name.as_bytes()),
+        title: name.into(),
+        by: vec![],
+        lang: vec![],
+        made: None,
+        kind: "text".into(),
+        stage: None,
+        size: 1000,
+        class: Class::Text,
+        changed: 0,
+        rights: vec![Right { place: "*".into(), status: "public-domain".into(), since: None, more: Map::new() }],
+        more: Map::new(),
+    }
+}
+
+fn works(names: &[&str]) -> Catalogue {
+    Catalogue { entries: names.iter().map(|n| entry(n)).map(|e| (e.work, e)).collect() }
+}
+
+/// A list with the seeds 1 (key) and 2 (recovery).
+struct World {
+    all: Memory,
+    founding: Signed,
+    changes: Vec<Sha256Hash>,
+}
+
+impl World {
+    fn new() -> Self {
+        let mut all = Memory::default();
+        let founding = found(&keys(1), keys(2).verifying(), "Test", NOW);
+        all.keep(&founding);
+        World { all, founding, changes: vec![] }
+    }
+
+    fn keys(&self) -> Keys {
+        Keys::read(&self.all, &self.founding.id(), &self.changes).unwrap().2
+    }
+
+    fn keep(&mut self, published: Published) -> Head {
+        self.all.keep(&published.signed);
+        for bytes in published.parts.parts.iter().chain([&published.parts.index]) {
+            self.all.0.insert(Sha256Hash::of(bytes), bytes.clone());
+        }
+        published.head
+    }
+
+    fn publish(&mut self, seed: u8, head: Option<&Head>, names: &[&str]) -> Head {
+        let published = publish(&keys(seed), &self.keys(), &self.founding, head, works(names), NOW);
+        self.keep(published)
+    }
+
+    /// A state as nobody should sign it, with `change` applied.
+    fn forge(&mut self, seed: u8, head: &Head, entries: &Catalogue, change: impl FnOnce(&mut State)) -> Sha256Hash {
+        let parts = entries.to_parts();
+        for bytes in parts.parts.iter().chain([&parts.index]) {
+            self.all.0.insert(Sha256Hash::of(bytes), bytes.clone());
+        }
+        let mut state = State {
+            number: head.state.number + 1,
+            previous: head.id,
+            earlier: None,
+            count: entries.entries.len() as u64,
+            parts: parts.parts.len() as u64,
+            index: Sha256Hash::of(&parts.index),
+            ..head.state.clone()
+        };
+        change(&mut state);
+        self.sign(seed, &state, NOW)
+    }
+
+    fn sign(&mut self, seed: u8, state: &State, now: u64) -> Sha256Hash {
+        let keys = keys(seed);
+        let time = Clock::new(device_of(keys.verifying())).now(now);
+        let event = Event::new(time, 1, None, state).unwrap();
+        self.all.keep(&Signed::sign(event, &keys).unwrap())
+    }
+
+    /// Seeds: the recovery key that signs, the current key if it does, the new key, the new recovery key.
+    fn change(&mut self, recovery: u8, current: Option<u8>, new: u8, next: u8, last: Option<&Head>) -> Sha256Hash {
+        self.change_after(&self.keys(), recovery, current, new, next, last)
+    }
+
+    fn change_after(
+        &mut self,
+        after: &Keys,
+        recovery: u8,
+        current: Option<u8>,
+        new: u8,
+        next: u8,
+        last: Option<&Head>,
+    ) -> Sha256Hash {
+        let (new, next) = (keys(new), keys(next));
+        let current = current.map(keys);
+        let pair = (new.verifying(), next.verifying());
+        let id = self.all.keep(&change_key(after, &keys(recovery), current.as_ref(), pair, last, NOW));
+        self.changes.push(id);
+        id
+    }
+
+    fn follow(&self, mine: Option<&Head>, tip: &Sha256Hash) -> Result<Followed, Refused> {
+        follow(&self.all, &self.keys(), mine, tip, NOW)
+    }
+
+    fn take(&self, mine: Option<&Head>, tip: &Sha256Hash) -> Head {
+        match self.follow(mine, tip).unwrap().outcome {
+            Outcome::Taken { head, .. } => *head,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_reader_goes_on_and_never_back() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let two = w.publish(1, Some(&one), &["a", "b"]);
+    let three = w.publish(1, Some(&two), &["a", "b", "c"]);
+    assert_eq!(w.take(None, &three.id), three);
+    assert_eq!(w.take(Some(&one), &three.id), three);
+    assert_eq!(w.follow(Some(&three), &three.id).unwrap().outcome, Outcome::Same);
+    assert_eq!(w.follow(Some(&three), &one.id).unwrap().outcome, Outcome::Behind);
+    // What was there keeps its numbers.
+    let changed: Vec<u64> = ["a", "b", "c"].map(|n| three.entries.entries[&entry(n).work].changed).into();
+    assert_eq!(changed, [1, 2, 3]);
+}
+
+#[test]
+fn earlier_names_the_last_hundredth() {
+    let mut w = World::new();
+    let mut heads: Vec<Head> = vec![];
+    for _ in 0..202 {
+        let next = w.publish(1, heads.last(), &["a"]);
+        heads.push(next);
+    }
+    assert_eq!(heads[99].state.earlier, None);
+    assert_eq!(heads[100].state.earlier, Some(heads[99].id));
+    assert_eq!(heads[199].state.earlier, Some(heads[99].id));
+    assert_eq!(heads[200].state.earlier, Some(heads[199].id));
+    assert_eq!(w.take(Some(&heads[150]), &heads[201].id), heads[201]);
+    let wrong = w.forge(1, &heads[201], &heads[201].entries.clone(), |s| s.earlier = Some(heads[99].id));
+    assert_eq!(w.follow(None, &wrong), Err(Refused::Earlier(203)));
+}
+
+#[test]
+fn wrong_states_are_refused() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a", "b"]);
+    let good = one.entries.clone();
+
+    let foreign = w.forge(9, &one, &good, |_| ());
+    assert_eq!(w.follow(Some(&one), &foreign), Err(Refused::ForeignKey(2)));
+    let skipped = w.forge(1, &one, &good, |s| s.number = 3);
+    assert_eq!(w.follow(Some(&one), &skipped), Err(Refused::Number(3, 1)));
+    let not_first = w.forge(1, &one, &good, |s| s.previous = s.list);
+    assert_eq!(w.follow(None, &not_first), Err(Refused::Number(2, 0)));
+    let miscounted = w.forge(1, &one, &good, |s| s.count = 3);
+    assert!(matches!(w.follow(Some(&one), &miscounted), Err(Refused::Content(2, ContentError::Form(_)))));
+    let shelves = w.forge(1, &one, &good, |s| s.shelves = BTreeMap::from([(Class::Text, 1)]));
+    assert_eq!(w.follow(Some(&one), &shelves), Err(Refused::Content(2, ContentError::Shelves(Class::Text))));
+    let resumes = w.forge(1, &one, &good, |s| s.resumes = Some(vec![]));
+    assert_eq!(w.follow(Some(&one), &resumes), Err(Refused::Resumes(2)));
+
+    let late = State { number: 2, previous: one.id, ..one.state.clone() };
+    let late = w.sign(1, &late, NOW + 25 * 3_600_000);
+    assert_eq!(w.follow(Some(&one), &late), Err(Refused::Future(2)));
+
+    // The signature of another object under this id.
+    let mut swapped = w.all.clone();
+    swapped.0.insert(foreign, w.all.0[&one.id].clone());
+    assert_eq!(follow(&swapped, &w.keys(), Some(&one), &foreign, NOW), Err(Refused::List(ListError::Other("state"))));
+}
+
+#[test]
+fn wrong_entries_are_refused() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a", "b"]);
+    let two = w.publish(1, Some(&one), &["a", "b"]);
+    let refused = |w: &mut World, entries: &Catalogue| {
+        let id = w.forge(1, &two, entries, |_| ());
+        match w.follow(Some(&two), &id) {
+            Err(Refused::Content(3, why)) => Some(why),
+            Ok(_) => None,
+            other => panic!("{other:?}"),
+        }
+    };
+    let (a, c) = (entry("a").work, entry("c").work);
+
+    let mut gone = two.entries.clone();
+    gone.entries.remove(&a);
+    assert_eq!(refused(&mut w, &gone), Some(ContentError::Disappeared(a)));
+
+    for (changed, since, why) in [
+        (3, 3, None),
+        (2, 3, Some(ContentError::Backdated(c))),
+        (4, 3, Some(ContentError::Backdated(c))),
+        (3, 1, Some(ContentError::RightsBackdated(c))),
+    ] {
+        let mut new = two.entries.clone();
+        let mut entry = Entry { changed, ..entry("c") };
+        entry.rights[0].since = Some(since);
+        new.entries.insert(c, entry);
+        assert_eq!(refused(&mut w, &new), why, "{changed} {since}");
+    }
+
+    let mut other_class = two.entries.clone();
+    other_class.entries.get_mut(&a).unwrap().class = Class::Large;
+    assert_eq!(refused(&mut w, &other_class), Some(ContentError::Backdated(a)));
+    other_class.entries.get_mut(&a).unwrap().changed = 3;
+    assert_eq!(refused(&mut w, &other_class), None);
+
+    // Corrections are free, and members nobody knows yet are kept.
+    let mut corrected = two.entries.clone();
+    let entry = corrected.entries.get_mut(&a).unwrap();
+    entry.title = "A, corrected".into();
+    entry.more.insert("later".into(), true.into());
+    assert_eq!(refused(&mut w, &corrected), None);
+    let id = w.forge(1, &two, &corrected, |_| ());
+    assert_eq!(w.take(Some(&two), &id).entries, corrected);
+}
+
+/// Whoever skipped a faulty state may take the one that repairs it.
+#[test]
+fn a_fault_can_be_repaired() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a", "b"]);
+    let mut gone = one.entries.clone();
+    gone.entries.remove(&entry("a").work);
+    let two = w.forge(1, &one, &gone, |_| ());
+    assert!(w.follow(Some(&one), &two).is_err());
+    let faulty = neforgeso_core::follow::head(&w.all, &w.keys(), &two, NOW).unwrap();
+    let three = w.forge(1, &faulty, &one.entries, |_| ());
+    assert_eq!(w.take(Some(&one), &three).state.number, 3);
+}
+
+#[test]
+fn a_second_branch_is_a_contradiction() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let two = w.publish(1, Some(&one), &["a", "b"]);
+    let other = w.publish(1, Some(&one), &["a", "c"]);
+    let longer = w.publish(1, Some(&other), &["a", "c", "d"]);
+    for tip in [&other, &longer] {
+        let found = w.follow(Some(&two), &tip.id).unwrap();
+        assert_eq!(found.outcome, Outcome::Contradiction { other: tip.id, shared: Some(one.id) });
+    }
+    let first = w.publish(1, None, &["z"]);
+    let found = w.follow(Some(&two), &first.id).unwrap();
+    assert_eq!(found.outcome, Outcome::Contradiction { other: first.id, shared: None });
+}
+
+#[test]
+fn a_planned_change_of_key() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    w.change(2, Some(1), 3, 4, Some(&one));
+    let two = w.publish(3, Some(&one), &["a", "b"]);
+    assert_eq!(w.take(Some(&one), &two.id), two);
+    assert_eq!(w.take(None, &two.id), two);
+    // The old key goes on – after the state the change names, nothing of it counts.
+    let old = w.forge(1, &one, &works(&[]), |_| ());
+    assert_eq!(w.follow(Some(&two), &old).unwrap().outcome, Outcome::Behind);
+    assert_eq!(w.follow(Some(&one), &old).unwrap().outcome, Outcome::Behind);
+    let after = w.forge(1, &two, &two.entries.clone(), |s| s.keys = None);
+    assert_eq!(w.follow(Some(&two), &after).unwrap().outcome, Outcome::Behind);
+    // The new key cannot go back behind it either.
+    let before = w.forge(3, &one, &works(&[]), |s| (s.number, s.previous) = (1, s.list));
+    assert_eq!(w.follow(None, &before), Err(Refused::KeyOrder(1)));
+}
+
+#[test]
+fn whoever_took_a_thiefs_states_comes_back() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let two = w.publish(1, Some(&one), &["a", "b"]);
+    let stolen = w.publish(1, Some(&two), &["a", "b", "x"]);
+    let stolen = w.publish(1, Some(&stolen), &["a", "b", "x", "y"]);
+    // An emergency: only the recovery key signs.
+    w.change(2, None, 3, 4, Some(&two));
+    let followed = w.follow(Some(&stolen), &stolen.id).unwrap();
+    assert_eq!(followed, Followed { outcome: Outcome::Behind, back: Some(Some(Box::new(two.clone()))) });
+    let three = w.publish(3, Some(&two), &["a", "b", "c"]);
+    let followed = w.follow(Some(&stolen), &three.id).unwrap();
+    assert!(matches!(followed.outcome, Outcome::Taken { head, .. } if *head == three));
+    // Whoever had not come so far when the key was stolen notices nothing.
+    assert_eq!(w.take(Some(&one), &three.id), three);
+}
+
+#[test]
+fn a_planned_change_beats_an_emergency() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let start = w.keys();
+    // A thief with the recovery key alone.
+    w.change_after(&start, 2, None, 7, 8, Some(&one));
+    let thief = w.publish(7, Some(&one), &["a", "x"]);
+    assert_eq!(w.take(Some(&one), &thief.id), thief);
+    // The keeper has both.
+    w.change_after(&start, 2, Some(1), 3, 4, Some(&one));
+    let two = w.publish(3, Some(&one), &["a", "b"]);
+    let followed = w.follow(Some(&thief), &two.id).unwrap();
+    assert_eq!(followed.back, Some(Some(Box::new(one.clone()))));
+    assert!(matches!(followed.outcome, Outcome::Taken { head, .. } if *head == two));
+    assert_eq!(w.follow(Some(&two), &thief.id), Err(Refused::ForeignKey(2)));
+    // Two planned ones: the list stands still.
+    w.change_after(&start, 2, Some(1), 5, 6, Some(&one));
+    assert_eq!(w.keys().disputed.len(), 2);
+    assert_eq!(w.follow(Some(&one), &two.id), Err(Refused::KeysDisputed));
+}
+
+#[test]
+fn changes_that_do_not_count() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let start = w.keys();
+    // Not the recovery key; the current key alone; a wrong signature of the "current" key; the old key again.
+    w.change_after(&start, 9, Some(1), 3, 4, Some(&one));
+    w.change_after(&start, 1, Some(1), 3, 4, Some(&one));
+    w.change_after(&start, 2, Some(9), 3, 4, Some(&one));
+    w.change_after(&start, 2, Some(1), 1, 4, Some(&one));
+    assert_eq!(w.keys(), start);
+    // Before the first state.
+    w.change_after(&start, 2, Some(1), 3, 4, None);
+    let first = w.publish(3, None, &["b"]);
+    assert_eq!(w.take(None, &first.id), first);
+    assert_eq!(w.follow(Some(&one), &first.id).unwrap().back, Some(None));
+    // One change after another, without a state between them.
+    w.change(4, Some(3), 5, 6, Some(&first));
+    w.change(6, None, 7, 8, Some(&first));
+    let second = w.publish(7, Some(&first), &["b", "c"]);
+    assert_eq!(w.take(None, &second.id), second);
+}
+
+#[test]
+fn many_entries_lie_in_several_parts() {
+    let mut w = World::new();
+    let names: Vec<String> = (0..6000).map(|n| format!("A work with a title of some length, number {n}")).collect();
+    let head = w.publish(1, None, &names.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!((head.state.parts, head.state.count), (2, 6000));
+    assert_eq!(head.state.shelves, BTreeMap::from([(Class::Text, 4), (Class::Large, 0)]));
+    assert_eq!(w.take(None, &head.id), head);
+}
+
+const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors.json");
+
+fn said(result: &Result<Followed, Refused>) -> &'static str {
+    match result {
+        Err(_) => "refused",
+        Ok(followed) => match followed.outcome {
+            Outcome::Taken { .. } => "taken",
+            Outcome::Same => "same",
+            Outcome::Behind => "behind",
+            Outcome::Contradiction { .. } => "contradiction",
+        },
+    }
+}
+
+/// The cases in `vectors.json`, for programs written by others from the protocol alone, too.
+#[test]
+fn vectors() {
+    let file: Value = serde_json::from_slice(&fs::read(VECTORS).unwrap()).unwrap();
+    let mut all = Memory::default();
+    for (hash, object) in file["signed"].as_object().unwrap() {
+        all.0.insert(hash.parse().unwrap(), kernoid_core::to_canonical_vec(object).unwrap());
+    }
+    for (hash, bytes) in file["bytes"].as_object().unwrap() {
+        all.0.insert(hash.parse().unwrap(), bytes.as_str().unwrap().as_bytes().to_vec());
+    }
+    let id = |value: &Value| value.as_str().map(|id| id.parse::<Sha256Hash>().unwrap());
+    let now = file["now_ms"].as_u64().unwrap();
+    for case in file["cases"].as_array().unwrap() {
+        let changes: Vec<_> = case["changes"].as_array().unwrap().iter().filter_map(id).collect();
+        // What the reader took before, it took with the keys known then.
+        let known: Vec<_> = case["changes_before"].as_array().unwrap().iter().filter_map(id).collect();
+        let list = id(&file["list"]).unwrap();
+        let before = Keys::read(&all, &list, &known).unwrap().2;
+        let mine = id(&case["mine"]).map(|mine| neforgeso_core::follow::head(&all, &before, &mine, now).unwrap());
+        let keys = Keys::read(&all, &list, &changes).unwrap().2;
+        let result = follow(&all, &keys, mine.as_ref(), &id(&case["tip"]).unwrap(), now);
+        assert_eq!(said(&result), case["expect"], "{}: {result:?}", case["name"]);
+        let back = result.ok().and_then(|followed| followed.back);
+        assert_eq!(back.is_some(), case.get("back").is_some(), "{}", case["name"]);
+        if let Some(back) = back {
+            assert_eq!(back.map(|head| head.id), id(&case["back"]), "{}", case["name"]);
+        }
+    }
+}
+
+/// Writes `vectors.json` anew: `cargo test -p neforgeso-core --test follow -- --ignored write_vectors`. Signatures
+/// change each time, so only when a case is added.
+#[test]
+#[ignore = "writes a file of the repository"]
+fn write_vectors() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a", "b"]);
+    let two = w.publish(1, Some(&one), &["a", "b", "c"]);
+    let three = w.publish(1, Some(&two), &["a", "b", "c", "d"]);
+    let same = one.entries.clone();
+    let mut cases = Vec::new();
+    let none: &[Sha256Hash] = &[];
+    let mut case = |name: &str, mine: Option<&Head>, tip: Sha256Hash, (before, changes), expect: &str| {
+        cases.push(json!({"name": name, "mine": mine.map(|h| h.id), "tip": tip, "changes_before": before,
+            "changes": changes, "expect": expect}));
+    };
+    let start = (none, none);
+    case("the first state a reader takes", None, three.id, start, "taken");
+    case("from one state to the one after the next", Some(&one), three.id, start, "taken");
+    case("nothing new", Some(&three), three.id, start, "same");
+    case("an old stick", Some(&three), one.id, start, "behind");
+    let branch = w.publish(1, Some(&one), &["a", "b", "x"]);
+    case("two states name the same previous one", Some(&two), branch.id, start, "contradiction");
+    case("signed with a key that is not the list's", Some(&one), w.forge(9, &one, &same, |_| ()), start, "refused");
+    case("a number is skipped", Some(&one), w.forge(1, &one, &same, |s| s.number = 3), start, "refused");
+    let gone = w.forge(1, &one, &works(&["a"]), |_| ());
+    case("an entry has disappeared", Some(&one), gone, start, "refused");
+    let mut backdated = same.clone();
+    backdated.entries.insert(entry("c").work, Entry { changed: 1, rights: vec![], ..entry("c") });
+    let backdated = w.forge(1, &one, &backdated, |_| ());
+    case("a new entry claims to be old", Some(&one), backdated, start, "refused");
+    let mut cleared = same.clone();
+    cleared.entries.insert(entry("c").work, Entry { changed: 2, ..entry("c") });
+    cleared.entries.get_mut(&entry("c").work).unwrap().rights[0].since = Some(1);
+    let cleared = w.forge(1, &one, &cleared, |_| ());
+    case("a right claims to have been cleared before", Some(&one), cleared, start, "refused");
+    let count = w.forge(1, &one, &same, |s| s.count = 3);
+    case("the count is wrong", Some(&one), count, start, "refused");
+    let shelves = w.forge(1, &one, &same, |s| s.shelves = BTreeMap::from([(Class::Text, 1)]));
+    case("more shelves than the works allow", Some(&one), shelves, start, "refused");
+    let late = State { number: 2, previous: one.id, ..one.state.clone() };
+    let late = w.sign(1, &late, NOW + 25 * 3_600_000);
+    case("dated 25 hours ahead", Some(&one), late, start, "refused");
+
+    let begin = w.keys();
+    let emergency = [w.change_after(&begin, 2, None, 7, 8, Some(&two))];
+    let after = w.publish(7, Some(&two), &["a", "b", "c", "e"]);
+    case("an emergency takes a reader back", Some(&three), after.id, (none, &emergency), "taken");
+    let planned = [emergency[0], w.change_after(&begin, 2, Some(1), 3, 4, Some(&three))];
+    let next = w.publish(3, Some(&three), &["a", "b", "c", "d", "f"]);
+    case("a planned change beats an emergency", Some(&after), next.id, (&emergency, &planned), "taken");
+    case("a planned change", Some(&three), next.id, (none, &planned), "taken");
+    case("the old key goes on after the change", Some(&next), after.id, (&planned, &planned), "refused");
+    let old = w.forge(1, &three, &three.entries.clone(), |_| ());
+    case("the list's first key goes on after the change", Some(&next), old, (&planned, &planned), "behind");
+    let two_planned = [planned[1], w.change_after(&begin, 2, Some(1), 5, 6, Some(&three))];
+    case("two planned changes contradict each other", Some(&three), next.id, (none, &two_planned), "refused");
+    for case in &mut cases {
+        match case["name"].as_str().unwrap() {
+            "an emergency takes a reader back" | "a planned change beats an emergency" => case["back"] = json!(two.id),
+            _ => {}
+        }
+    }
+
+    let mut signed = Map::new();
+    let mut bytes = Map::new();
+    for (hash, content) in &w.all.0 {
+        let value: Value = serde_json::from_slice(content).unwrap();
+        if value.is_array() {
+            bytes.insert(hash.to_string(), String::from_utf8(content.clone()).unwrap().into());
+        } else {
+            signed.insert(hash.to_string(), value);
+        }
+    }
+    let about = "What a reader of the list that stands at `mine` does with the state `tip`, once it knows `changes` \
+        (protocol, 4.3 to 4.6). `back`: where changes of key take it first. `bytes` are texts, hashed as they are; `signed` are objects, \
+        named by the id of their event.";
+    let file = json!({"about": about, "v": 0, "now_ms": NOW, "list": w.founding.id(), "cases": cases, "signed": signed,
+        "bytes": bytes});
+    fs::write(VECTORS, serde_json::to_string_pretty(&file).unwrap() + "\n").unwrap();
+}

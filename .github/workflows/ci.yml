@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# The licence check (REUSE) and a sign-off (DCO) on every commit, from falkoss/starterpack, pinned by commit. Add the
-# project's own jobs (format, lints, tests) here; actions are pinned by commit, with the version as a comment.
+# Format, lints and tests on Linux, macOS and Windows; dependencies (cargo deny). The licence check (REUSE) and a sign-off
+# (DCO) on every commit come from falkoss/starterpack, pinned by commit. Actions are pinned by commit, with the version
+# as a comment.
 name: CI
 
 on:
@@ -12,7 +13,40 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
 jobs:
+  # The organisation's own Mac or GitHub's, whichever is there.
+  macos:
+    uses: falkoss/starterpack/.github/workflows/macos-runner.yml@a5b8fc90afe94b3fa225e4abfded3c7701d0a0b5
+    secrets:
+      RUNNERS_TOKEN: ${{ secrets.RUNNERS_TOKEN }}
+  rust:
+    needs: macos
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON(needs.macos.outputs.runner) || matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        if: runner.environment == 'github-hosted'
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets
+      - run: cargo test --locked
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
   licences:
     uses: falkoss/starterpack/.github/workflows/reuse.yml@a5b8fc90afe94b3fa225e4abfded3c7701d0a0b5
   sign-off:

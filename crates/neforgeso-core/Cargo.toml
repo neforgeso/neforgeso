@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "neforgeso-core"
+description = "The protocol of neforgeso without I/O: works, catalogues, their signed states and keys, and the rules for following them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+kernoid-codec = { workspace = true, features = ["idna"] }
+kernoid-core.workspace = true
+kernoid-crypt.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

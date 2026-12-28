@@ -6,16 +6,31 @@ neforgeso is to be an open library that volunteers all over the world keep toget
 operator can switch it off. This repository is for its software: a node in Rust that keeps works, checks other nodes and
 replaces lost copies.
 
-neforgeso is at its beginning: there is nothing to install yet. A first draft describes
-[the protocol between nodes](docs/protocol.md).
+neforgeso is at its beginning: there is no release yet. A first draft describes
+[the protocol between nodes](docs/protocol.md), and a first program, `nefo`, does the part of it that needs no network: it keeps a
+signed catalogue with its works on one device, copies both to a stick, and takes them over and repairs them from there.
 The idea and the plan are in the [whitepaper](https://github.com/neforgeso/whitepaper).
 The documentation is at [neforgeso.dev](https://neforgeso.dev).
 
 | Path | What |
 |---|---|
+| [crates/](crates/) | the software: the protocol, the folder, the commands and the program `nefo` |
 | [docs/](docs/) | the documentation site – Jekyll, published by GitHub Actions |
 
 The brand kit lives in its own repository, [neforgeso/brand](https://github.com/neforgeso/brand).
+
+## Trying it
+
+```bash
+cargo run -- init "Village Library"
+cargo run -- add faust.epub --title "Faust" --by "Johann Wolfgang von Goethe" --lang de --rights public-domain
+cargo run -- publish
+cargo run -- copy /path/to/stick
+cargo run -- check /path/to/stick
+```
+
+Whoever gets the stick takes the catalogue in with `follow`. The program opens no connection. It is early: later versions may not read
+the catalogues it makes, and until an independent review neforgeso promises nobody protection.
 
 ## The name
 

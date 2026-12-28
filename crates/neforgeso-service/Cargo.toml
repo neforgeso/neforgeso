@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "neforgeso-service"
+description = "Every command and query of neforgeso, the one layer the interfaces use"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+kernoid-blob.workspace = true
+kernoid-codec = { workspace = true, features = ["idna"] }
+kernoid-core.workspace = true
+kernoid-crypt = { workspace = true, features = ["keystore"] }
+kernoid-runtime = { workspace = true, features = ["error"] }
+neforgeso-core.workspace = true
+neforgeso-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

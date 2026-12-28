@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The protocol of neforgeso (`docs/protocol.md`) without files and network: what a work is ([`work`]), what stands in a
+//! catalogue ([`catalogue`]), the signed objects of a list ([`list`]), its keys ([`keys`]), and the rules for taking over
+//! what others say ([`follow`]). Whoever brings the bytes – a disk, a stick, later a node – is a [`Source`].
+
+pub mod catalogue;
+pub mod follow;
+pub mod keys;
+pub mod list;
+pub mod work;
+
+use kernoid_core::Sha256Hash;
+use kernoid_crypt::Domain;
+
+/// What every signature and every key derived from a seed is bound to. Changing it voids them all.
+pub const DOMAIN: Domain = Domain { label: "neforgeso/crypt", scheme: "neforgeso" };
+
+/// The version of the protocol these objects are of.
+pub const VERSION: u64 = 0;
+
+/// Where objects come from. What it gives is checked here, never believed.
+pub trait Source {
+    /// The signed object with this id, as JSON; none if it is not there.
+    fn signed(&self, id: &Sha256Hash) -> Result<Option<Vec<u8>>, String>;
+    /// The bytes with this hash; none if they are not there.
+    fn bytes(&self, hash: &Sha256Hash) -> Result<Option<Vec<u8>>, String>;
+}

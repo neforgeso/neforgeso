@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! `nefo`: a library on this device, and its copies in folders. It opens no connection.
+
+use std::{
+    io::{self, IsTerminal, Read, Write},
+    path::PathBuf,
+    process::ExitCode,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use kernoid_core::Sha256Hash;
+use kernoid_runtime::{
+    cli, commands,
+    error::{Context, Result},
+    system, terminal,
+};
+use neforgeso_service::{Became, Condition, Details, Library, NewKey, Report, Secrets, Works};
+
+commands! {
+    /// The library that does not forget. An early version: later ones may not read its catalogues any more.
+    struct Nefo {
+        /// The folder of the library; else one of your own in the system's place for data.
+        #[arg(long, env = "NEFO_LIBRARY", global)]
+        library: Option<PathBuf>,
+        /// Keep the catalogue's key in this folder, not in the system's key store.
+        #[arg(long, env = "NEFO_KEYS", global)]
+        keys: Option<PathBuf>,
+        #[arg(command)]
+        command: Command,
+    }
+}
+
+commands! {
+    enum Command {
+        /// Make a catalogue; shows its recovery code once.
+        Init {
+            /// What the catalogue is called.
+            name: String,
+        },
+        /// Take in a work: one file, or several that belong together. The same files again correct what is said about them.
+        Add {
+            #[arg(required)]
+            files: Vec<PathBuf>,
+            #[arg(long)]
+            title: String,
+            /// An author; may be given several times.
+            #[arg(long)]
+            by: Vec<String>,
+            /// A language, as `de`; may be given several times.
+            #[arg(long)]
+            lang: Vec<String>,
+            /// When it was made, as `1808`.
+            #[arg(long)]
+            made: Option<String>,
+            /// What is known of the rights: `public-domain`, `consent`, `unknown`, or a licence as `CC-BY-4.0`.
+            #[arg(long)]
+            rights: String,
+            /// The country the rights are for, as `PT`; `*` for all.
+            #[arg(long = "in", default = "*")]
+            place: String,
+            #[arg(long, default = "text", values = &["text", "scan"])]
+            kind: String,
+            /// How far a text is.
+            #[arg(long, values = &["machine", "corrected", "checked"])]
+            stage: Option<String>,
+        },
+        /// Sign a new state of the catalogue with everything added.
+        Publish,
+        /// Show the catalogues and their works.
+        List,
+        /// Read everything and compare every hash.
+        Check {
+            /// A copy to check instead of the library.
+            folder: Option<PathBuf>,
+        },
+        /// Write the whole library to a folder, such as a stick, or bring the copy there up to date.
+        Copy {
+            folder: PathBuf,
+        },
+        /// Take over what is new in a copy, and replace damaged works from it.
+        Follow {
+            folder: PathBuf,
+            /// The id of a catalogue to take in that is not in the library yet.
+            #[arg(long)]
+            catalogue: Option<Sha256Hash>,
+        },
+        /// The key of the catalogue.
+        Key {
+            #[arg(command)]
+            command: Key,
+        },
+    }
+}
+
+commands! {
+    enum Key {
+        /// Change the key and the recovery code. Asks for the recovery code, or reads it from a pipe.
+        Change {
+            /// The key is lost or stolen from here: change it with the recovery code alone.
+            #[arg(long)]
+            emergency: bool,
+            /// The id of the catalogue; else the one kept here.
+            #[arg(long)]
+            catalogue: Option<Sha256Hash>,
+        },
+    }
+}
+
+fn main() -> ExitCode {
+    let mut arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    if arguments.is_empty() {
+        arguments.push("--help".into());
+    }
+    let nefo: Nefo = match cli::read("nefo", env!("CARGO_PKG_VERSION"), arguments, |name| std::env::var_os(name)) {
+        Ok(nefo) => nefo,
+        Err(stop) => return stop.print(),
+    };
+    match run(nefo) {
+        Ok(true) => ExitCode::SUCCESS,
+        // Done, but not everything is in order.
+        Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("nefo: {}", plain(&format!("{e:#}")));
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(nefo: Nefo) -> Result<bool> {
+    let home = match nefo.library {
+        Some(folder) => folder,
+        None => system::data_dir().context("there is no place for data; --library names one")?.join("neforgeso"),
+    };
+    let library = Library::open(&home, nefo.keys.map_or(Secrets::System, Secrets::Folder))?;
+    match nefo.command {
+        Command::Init { name } => {
+            let new = library.init(&name)?;
+            println!("The catalogue {} is made: {}", plain(&name), new.list);
+            put_to_use(&library, new)?;
+            Ok(true)
+        }
+        Command::Add { files, title, by, lang, made, rights, place, kind, stage } => {
+            let work = library.add(&files, &Details { title, by, lang, made, kind, stage, rights, place })?;
+            println!("{} is taken in: {}", plain(&work.title), work.id);
+            println!("It is in the catalogue after `nefo publish`.");
+            Ok(true)
+        }
+        Command::Publish => {
+            let (number, count) = library.publish()?;
+            println!("State {number} is signed: {}.", works(count));
+            Ok(true)
+        }
+        Command::List => {
+            let (catalogues, waiting) = library.list()?;
+            let mut fine = true;
+            for one in &catalogues {
+                println!("{}{}", plain(&one.name), if one.own { " (kept here)" } else { "" });
+                println!("  {}", one.list);
+                println!("  {}, {}", state(one.state), works(one.entries.len()));
+                if one.contradiction {
+                    fine = false;
+                    println!(
+                        "  Contradiction: there are two versions of it, both signed. New works are not taken over."
+                    );
+                }
+                for entry in &one.entries {
+                    println!("  - {}", described(entry));
+                }
+            }
+            if !waiting.is_empty() {
+                println!("Not published yet:");
+                waiting.iter().for_each(|entry| println!("  - {}", described(entry)));
+            }
+            if catalogues.is_empty() {
+                println!("There is no catalogue yet. `nefo init` makes one, `nefo follow` takes one from a folder.");
+            }
+            Ok(fine)
+        }
+        Command::Check { folder } => {
+            let (catalogues, waiting) = library.check(folder.as_deref())?;
+            let mut fine = waiting.lacking.is_empty();
+            for one in &catalogues {
+                let name = if one.name.is_empty() { one.list.to_string() } else { plain(&one.name) };
+                println!("{name}: {}, {} whole", state(one.state), works(one.works.whole));
+                if let Some(wrong) = &one.wrong {
+                    println!("  The catalogue is not in order: {}", plain(wrong));
+                }
+                lacking(&one.works);
+                fine &= one.wrong.is_none() && one.works.lacking.is_empty();
+            }
+            if waiting.whole + waiting.lacking.len() > 0 {
+                println!("Not published yet: {} whole", works(waiting.whole));
+                lacking(&waiting);
+            }
+            if catalogues.is_empty() {
+                println!("There is no catalogue here.");
+            }
+            Ok(fine)
+        }
+        Command::Copy { folder } => {
+            let reports = library.copy(&folder)?;
+            let fine = reports.iter().map(|one| report(one, true)).fold(true, |a, b| a & b);
+            if fine {
+                println!("Before you rely on a stick, unplug it, plug it in again and run `nefo check` on it.");
+            }
+            Ok(fine)
+        }
+        Command::Follow { folder, catalogue } => {
+            let (reports, unknown) = library.follow(&folder, catalogue)?;
+            let fine = reports.iter().map(|one| report(one, false)).fold(true, |a, b| a & b);
+            for (list, name) in &unknown {
+                match name {
+                    Ok(name) => {
+                        println!(
+                            "There is also a catalogue that calls itself {}. To take it in, compare its id",
+                            plain(name)
+                        );
+                        println!("with one you got from somebody you trust, and add: --catalogue {list}");
+                    }
+                    Err(e) => println!("There is also a catalogue that cannot be read: {}", plain(&format!("{e:#}"))),
+                }
+            }
+            if reports.is_empty() && unknown.is_empty() {
+                println!("There is no catalogue in this folder.");
+            }
+            Ok(fine && !reports.is_empty())
+        }
+        Command::Key { command: Key::Change { emergency, catalogue } } => {
+            let code = if io::stdin().is_terminal() {
+                terminal::read_hidden("Recovery code: ")?.to_string()
+            } else {
+                let mut code = String::new();
+                io::stdin().take(1000).read_to_string(&mut code).context("the recovery code cannot be read")?;
+                code
+            };
+            let new = library.change_key(catalogue, &code, emergency)?;
+            println!("The catalogue gets a new key. The old recovery code is of no use any more.");
+            if !new.planned {
+                println!("This is an emergency: if somebody still has the old key and the old code, theirs wins.");
+            }
+            put_to_use(&library, new)?;
+            println!("Now sign a state with it: `nefo publish`. Then bring it to the copies: `nefo copy`.");
+            Ok(true)
+        }
+    }
+}
+
+/// Shows the recovery code, and only then puts the key to use: a code nobody saw could never be shown again.
+fn put_to_use(library: &Library, new: NewKey) -> Result<()> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "\nRecovery code – write it down and keep it apart from this device. It is not shown again:\n")?;
+    writeln!(out, "    {}\n", new.code)?;
+    writeln!(out, "Only with it can the key be changed if this device is lost or stolen.")?;
+    out.flush()?;
+    library.commit(new)
+}
+
+/// Says what became of a catalogue; whether all is well.
+fn report(one: &Report, copy: bool) -> bool {
+    let there = if copy { "the copy" } else { "the library" };
+    println!("{}: {}", plain(&one.name), state(one.state));
+    if one.taken_back {
+        println!("  A change of key made newer states void that {there} had.");
+    }
+    let mut fine = true;
+    match &one.became {
+        Became::Newer(None) => println!("  New in {there}."),
+        Became::Newer(Some(from)) => println!("  Brought up to date from state {from}."),
+        Became::Same => println!("  Already up to date."),
+        Became::Behind if copy => {
+            fine = false;
+            println!("  The copy is newer than the library and was left as it is. `nefo follow` takes it over.");
+        }
+        Became::Behind => println!("  The folder has an older state; the library keeps its own."),
+        Became::Contradiction { .. } => {
+            fine = false;
+            println!("  Contradiction: there are two versions of it, both signed. Nothing was taken over.");
+            println!("  Ask whoever keeps the catalogue.");
+        }
+        Became::Unfinished => {
+            fine = false;
+            println!("  The folder has no state of it: a copy that did not get to its end. Nothing was taken over.");
+        }
+        Became::Refused(why) => {
+            fine = false;
+            println!("  Refused: {}", plain(why));
+        }
+    }
+    if one.works.whole + one.works.lacking.len() > 0 {
+        println!("  {} whole, {} of them brought now", works(one.works.whole), one.works.brought);
+    }
+    for work in &one.works.repaired {
+        println!("  Was damaged, replaced: {}", plain(&work.title));
+    }
+    lacking(&one.works);
+    fine && one.works.lacking.is_empty()
+}
+
+fn lacking(works: &Works) {
+    for (work, condition) in &works.lacking {
+        let how = if *condition == Condition::Damaged { "Damaged" } else { "Missing" };
+        println!("  {how}: {} ({})", plain(&work.title), work.id);
+    }
+}
+
+fn works(count: usize) -> String {
+    if count == 1 { "1 work".into() } else { format!("{count} works") }
+}
+
+fn state(state: Option<(u64, u64)>) -> String {
+    let Some((number, time)) = state else { return "no state yet".into() };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64);
+    let age = match now.saturating_sub(time) / 86_400_000 {
+        0 => "less than a day old".into(),
+        1 => "1 day old".into(),
+        days => format!("{days} days old"),
+    };
+    format!("state {number}, {age}")
+}
+
+fn described(entry: &neforgeso_service::Entry) -> String {
+    let mut text = plain(&entry.title);
+    if !entry.by.is_empty() {
+        text += &format!(" – {}", plain(&entry.by.join(", ")));
+    }
+    if !entry.lang.is_empty() {
+        text += &format!(" [{}]", plain(&entry.lang.join(", ")));
+    }
+    text
+}
+
+/// Text from a catalogue for the terminal: what could move the cursor, change colours or turn the direction is shown as
+/// `�`, so that a title cannot pass itself off as a message of the program.
+fn plain(text: &str) -> String {
+    let harmless = |c: char| {
+        !c.is_control()
+            && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    text.chars().map(|c| if harmless(c) { c } else { '\u{fffd}' }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain;
+
+    #[test]
+    fn a_title_cannot_draw_on_the_terminal() {
+        assert_eq!(plain("Faust – für Gäste"), "Faust – für Gäste");
+        assert_eq!(plain("a\u{1b}[2Jb\nc\u{202e}d"), "a\u{fffd}[2Jb\u{fffd}c\u{fffd}d");
+    }
+}
