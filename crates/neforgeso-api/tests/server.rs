@@ -121,7 +121,7 @@ fn evil_book() -> Vec<u8> {
 fn a_library_can_be_read() {
     let place = Place::new();
     let (keeper, _) = place.kept("home", &["Faust"]);
-    let book = place.file("Buch ü \"1\".epub", &epub("<p>Hello</p>"));
+    let book = place.file("Buch ü; '1'.epub", &epub("<p>Hello</p>"));
     let work = taken(keeper.add(&[book], &details("A book")).unwrap()).id;
     keeper.publish().unwrap();
     // The library stays open in another program: reading needs no lock.
@@ -139,7 +139,7 @@ fn a_library_can_be_read() {
     assert_eq!(entry["rights"][0]["status"], "public-domain");
 
     let files = server.get(&format!("/api/v1/works/{work}/files")).json();
-    assert_eq!((&files[0]["path"], &files[0]["reading"]), (&"Buch ü \"1\".epub".into(), &"book".into()));
+    assert_eq!((&files[0]["path"], &files[0]["reading"]), (&"Buch ü; '1'.epub".into(), &"book".into()));
     let opened = server.get(&format!("/api/v1/works/{work}/files/0/book")).json();
     assert_eq!(opened["order"], serde_json::json!(["a.xhtml"]));
     assert_eq!(
@@ -153,7 +153,7 @@ fn a_library_can_be_read() {
     let kept = server.get(&format!("/files/{work}/0"));
     assert_eq!(kept.body, epub("<p>Hello</p>"));
     assert_eq!(kept.headers["content-type"], "application/octet-stream");
-    assert_eq!(kept.headers["content-disposition"], "attachment; filename*=UTF-8''Buch%20%C3%BC%20%221%22%2Eepub");
+    assert_eq!(kept.headers["content-disposition"], "attachment; filename*=UTF-8''Buch%20%C3%BC%3B%20%271%27%2Eepub");
 
     // What is published meanwhile is there without starting again.
     place.add(&keeper, "Emma");
