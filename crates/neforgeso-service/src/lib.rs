@@ -470,7 +470,6 @@ fn right(details: &Details) -> Result<Right> {
     let mut more = Map::new();
     let status = match details.rights.as_str() {
         known @ ("public-domain" | "consent" | "unknown") => known,
-        // OPEN: the protocol says that a licence comes with its SPDX name, but not in which member.
         licence if licence.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.+".contains(&b)) && !licence.is_empty() => {
             more.insert("licence".into(), Value::from(licence));
             "licence"

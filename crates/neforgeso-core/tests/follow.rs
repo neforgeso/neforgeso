@@ -257,6 +257,19 @@ fn wrong_entries_are_refused() {
     other_class.entries.get_mut(&a).unwrap().changed = 3;
     assert_eq!(refused(&mut w, &other_class), None);
 
+    // Neither number may be lowered.
+    let b = entry("b").work;
+    for (changed, since, why) in [(1, 1, ContentError::Backdated(b)), (2, 1, ContentError::RightsBackdated(b))] {
+        let mut three = works(&["a", "b"]);
+        three.renew(2, None);
+        let old = w.forge(1, &one, &three, |_| ());
+        let old = neforgeso_core::follow::head(&w.all, &w.keys(), &old, NOW).unwrap();
+        let entry = three.entries.get_mut(&b).unwrap();
+        (entry.changed, entry.rights[0].since) = (changed, Some(since));
+        let lowered = w.forge(1, &old, &three, |_| ());
+        assert_eq!(w.follow(Some(&old), &lowered), Err(Refused::Content(3, why)));
+    }
+
     // Corrections are free, and members nobody knows yet are kept.
     let mut corrected = two.entries.clone();
     let entry = corrected.entries.get_mut(&a).unwrap();
@@ -470,6 +483,10 @@ fn write_vectors() {
     cleared.entries.get_mut(&entry("c").work).unwrap().rights[0].since = Some(1);
     let cleared = w.forge(1, &one, &cleared, |_| ());
     case("a right claims to have been cleared before", Some(&one), cleared, start, "refused");
+    let mut lowered = three.entries.clone();
+    lowered.entries.get_mut(&entry("c").work).unwrap().changed = 1;
+    let lowered = w.forge(1, &three, &lowered, |_| ());
+    case("an entry that was there claims to be older", Some(&three), lowered, start, "refused");
     let count = w.forge(1, &one, &same, |s| s.count = 3);
     case("the count is wrong", Some(&one), count, start, "refused");
     let shelves = w.forge(1, &one, &same, |s| s.shelves = BTreeMap::from([(Class::Text, 1)]));
@@ -489,6 +506,16 @@ fn write_vectors() {
     case("the old key goes on after the change", Some(&next), after.id, (&planned, &planned), "refused");
     let old = w.forge(1, &three, &three.entries.clone(), |_| ());
     case("the list's first key goes on after the change", Some(&next), old, (&planned, &planned), "behind");
+    let known = Keys::read(&w.all, &w.founding.id(), &planned).unwrap().2;
+    let back = [planned[0], planned[1], w.change_after(&known, 4, Some(3), 1, 6, Some(&next))];
+    let old = w.forge(1, &next, &next.entries.clone(), |s| s.keys = None);
+    case(
+        "a change names the list's first key again, and does not count",
+        Some(&next),
+        old,
+        (&planned, &back),
+        "behind",
+    );
     let two_planned = [planned[1], w.change_after(&begin, 2, Some(1), 5, 6, Some(&three))];
     case("two planned changes contradict each other", Some(&three), next.id, (none, &two_planned), "refused");
     for case in &mut cases {

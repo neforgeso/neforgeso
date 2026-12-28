@@ -126,9 +126,8 @@ pub fn check_path(path: &str) -> Result<(), &'static str> {
     if path.split('/').any(str::is_empty) {
         return Err("has an empty part");
     }
-    // Anywhere, not only as a whole part: that is what the protocol says.
-    if path.contains("..") {
-        return Err("contains `..`");
+    if path.split('/').any(|part| part == "." || part == "..") {
+        return Err("has `.` or `..` as a part");
     }
     if path.contains('\\') || path.chars().any(char::is_control) {
         return Err("contains a backslash or a control character");
@@ -242,10 +241,12 @@ mod tests {
 
     #[test]
     fn paths() {
-        for good in ["faust.epub", "a/b/c.txt", "Bücher/Äpfel.txt", "a."] {
+        for good in ["faust.epub", "a/b/c.txt", "Bücher/Äpfel.txt", "a.", "a..b.txt", "..a", ".a/b"] {
             assert_eq!(check_path(good), Ok(()), "{good}");
         }
-        for bad in ["", "/a", "a//b", "a/", "../a", "a/../b", "a..b", "a\\b", "a\nb", "A\u{308}pfel.txt"] {
+        for bad in
+            ["", "/a", "a//b", "a/", "../a", "a/../b", "..", ".", "./a", "a/./b", "a\\b", "a\nb", "A\u{308}pfel.txt"]
+        {
             assert!(check_path(bad).is_err(), "{bad:?}");
         }
         assert!(work(&["a", "b/a"]).to_bytes().is_ok());

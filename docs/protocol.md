@@ -5,7 +5,7 @@ nav_order: 2
 
 # The protocol between nodes
 
-**Draft 0.7, 2026-12-28.** A proposal, to be discussed. No software speaks it yet, and everything in it may change. Decided are
+**Draft 0.8, 2026-12-28.** A proposal, to be discussed. A first program speaks the part that needs no network, and everything in it may change. Decided are
 pledges for whole shelves, silent nodes, and, from the first version on, Tor, direct ways through routers and private networks. Two independent reviews on paper attacked earlier drafts, and a small simulation played section 6 with a hundred nodes; what they found is worked in
 here. What is not settled is marked **OPEN**. The principles come from the
 [whitepaper](https://github.com/neforgeso/whitepaper), sections 3 and 4.
@@ -46,6 +46,8 @@ No message puts a work on somebody else's node, none deletes anything there, and
 - **Signed objects** are signed events of kernoid (KPR 0013) in the domain named below. The members `type`, `kind`, `time`, `seq` and
   `prev` belong to the event; everything named in this document stands beside them. A signed object is named by the id of its event
   and fetched under that id.
+- **The id does not cover the signature.** So whoever takes over a signed object MUST check its signature, not only its id. If two copies have the same id and only one has a
+  valid signature, that one is kept and the other replaced.
 - **The domain** is what kernoid calls the pair of a label, `neforgeso/crypt`, and a scheme, `neforgeso`. The label goes into every signature, also into those made directly, and into the keys
   derived from a seed. So a signature made here is valid in no other program. If the label changed, all keys and signatures would be void. The scheme is not used by this protocol.
 - **One key, one list.** As events, a list's key signs nothing but that list's founding record, states and changes of key. A node's holdings are signed with the node's own
@@ -97,7 +99,7 @@ A catalogue entry takes about 400 bytes, a hybrid signature 4,500 as text. That 
 
 ### 3.2 Paths
 
-A path is relative, uses `/`, and is in Unicode NFC. It MUST NOT contain `..`, an empty part, a backslash or control characters,
+A path is relative, uses `/`, and is in Unicode NFC. None of its parts, which `/` separates, may be empty, `.` or `..`; a name such as `a..b.txt` is allowed. It MUST NOT contain a backslash or control characters,
 nor start with `/`. Two paths that differ only in upper and lower case are refused, because some file systems cannot tell them
 apart.
 
@@ -169,7 +171,8 @@ A signed object of the kind `neforgeso_state`:
 - **Refusing.** Some states break a rule (section 4.6). A reader compares a new state only with the last one it **took**, not with those it skipped or refused. It stays where it is and
   tries the next newer one. The keeper repairs the fault in a later state, for example by putting a missing entry back.
 - **How often.** A reader takes at most one state a day of a list of holdings, and 24 a day of any other. If there are more, it takes the newest and skips the rest.
-- **How long.** Of catalogues and lists of operators every node keeps all states it took; of holdings those of the last year. Parts and indexes of old states MAY be dropped.
+- **How long.** Of catalogues and lists of operators every node keeps all states it took; of holdings those of the last year. Parts and indexes of old states MAY be dropped, but not those of a state that a change of key names in `last`
+  (section 4.5): whoever goes back to it needs its entries. They are copied along with the newest ones.
 - Everybody who follows a list MAY hand on its states and parts. It does not matter who brings them.
 
 **How old is it?** Somebody may keep showing an old state. For an official list, a reader looks at the newest state of the log it can get: the signatures of the witnesses carry a time. If that is more than
@@ -188,7 +191,8 @@ on.
   higher than the highest. For this state, `previous` is the one it goes on from. This works for every list, with or without a log.
 - A keeper whose key was stolen changes the key first (section 4.5).
 
-**Going back.** After `resumes`, a reader goes back to the last state all branches share; after a change of key, to the state named in `last`. From there the following holds:
+**Going back.** After `resumes`, a reader goes back to the last state all branches share; after a change of key, to the state named in `last`.
+A reader who never took that state goes back to the newest one it took that still counts. From there the following holds:
 
 - The rules of refusal compare the new state with this point only, whatever the reader had taken since.
 - Entries taken over from another branch are new entries: their `changed` is the number of the state that brings them in.
@@ -221,6 +225,7 @@ A signed object of the kind `neforgeso_key`:
   **emergency**.
 - `after` is the change before it, or the founding record. `last` is the last state that counts with the old key. States of the old key after it are void.
 - A new `recovery` key is named each time.
+- **A key never comes back.** A change that names a key which spoke for this list before does not count: a state is assigned to its time by its key, and that would no longer be clear.
 
 **If several changes follow the same `after`:**
 
@@ -248,7 +253,7 @@ A change of key is valid **without the log**. It is entered there as soon as pos
   "class": "text",
   "changed": 41,
   "sponsor": "sha256:…",
-  "rights": [{"in": "*", "status": "public-domain", "since": 41}]
+  "rights": [{"in": "*", "status": "public-domain", "since": 41}, {"in": "PT", "status": "licence", "licence": "CC-BY-4.0", "since": 41}]
 }
 ```
 
@@ -261,11 +266,13 @@ A change of key is valid **without the log**. It is entered there as soon as pos
 | `class` | `text`: up to 64 MiB, at least five copies; `large`: everything else, at least three (section 6.1) |
 | `changed` | the number of the state in which the entry was added, or in which its `class` last changed. Nothing else raises it |
 | `sponsor` | the id of the operator who brought the work in, if there is one; valid only if that operator says so too (see below). Without it the entry is just as valid, for example in a catalogue kept on a single device; the work then depends on the pledges for its shelf alone |
-| `rights` | per country (ISO 3166-1, or `*`): `public-domain`, `licence` with its SPDX name, `consent` – these three are cleared – or `unknown`. `since` is the number of the state since which it has been cleared without a break |
-| `removed` | the day and the reason, if the catalogue no longer recommends the work |
+| `rights` | per country (ISO 3166-1, or `*`): `public-domain`, `licence` with its SPDX name in the member `licence`, `consent` – these three are cleared – or `unknown`. `since` is the number of the state since which it has been cleared without a break |
+| `removed` | the day and the reason, if the catalogue no longer recommends the work. **OPEN:** its form; until then it is kept like an unknown member |
 
 - A reader MUST refuse a state in which an entry was added or its `class` changed, or a right became cleared, and `changed` or `since` does not name a state after the last one the reader took. So nobody can enter
-  a new work as if it had long been there. All other corrections are free and touch no pledge.
+  a new work as if it had long been there.
+- The same holds for what was there before: `changed`, and `since` of a right that stays cleared, either keep their value or name a state after the last one the reader took. Neither may name a state later than
+  the one they stand in. If `changed` could be lowered, a work would seem to be covered by pledges that never meant it. All other corrections are free and touch no pledge.
 - **An entry never disappears.** A state that lacks an entry the last one had is refused. `removed` marks an entry; it asks nobody to delete anything. The work stays on
   its shelf and stays covered by pledges until an operator excludes it. Official operators exclude works for which the consent of the author has ended.
 - `rights` states what the catalogue has recorded. The protocol does not act on it, and a node MAY.
@@ -594,6 +601,11 @@ neforgeso/
 
 `<hex>` is all 64 digits of the hash, and `ab` stands for the first two of them. This is how `kernoid-blob` keeps files in a folder, so a node's store and a stick look the same.
 
+- `<id>` is the 64 digits of the list's id, without `sha256:`. Many sticks use a file system that allows no colon in a name.
+- `state` holds one id, `keys` an array of ids, both as canonical JSON: `"sha256:…"` and `["sha256:…", "sha256:…"]`. Without a change of key, `keys` is `[]` or missing.
+- `state` is written last, when everything it leads to is there. So an interrupted copy still names the old state, or none; then it is incomplete, and nothing is taken from it.
+- **A folder names one state per list.** It has no place for the second branch of a contradiction (section 4.4). A reader remembers that branch itself and notices the contradiction when it sees a folder with the other one.
+
 The folder is complete in itself: founding records with their keys are in `signed`, so a reader can check, search and read without any network. A node can start
 from it. Whoever puts it on an ordinary web server has a mirror.
 
@@ -836,6 +848,7 @@ exception is what security rests on: cryptographic primitives, TLS and Tor stay 
 
 - **OPEN:** whether it helps or harms an operator before the law that nobody picks the single works on a shelf. Needs legal advice.
 - Somebody in danger suggests a work through a person of trust in a safe place, who becomes the sponsor. The protocol has no channel of its own for this, and promises no protection.
+- **OPEN:** the form of `removed` in a catalogue entry (4.6).
 - **OPEN:** who keeps operator lists besides falkOSS (4.8).
 - **OPEN:** whether witnesses use the hybrid keys as well. C2SP defines Ed25519 and ML-DSA-44 and recommends the latter for new ones.
 - **OPEN:** Arti's onion services, and whether they can ask callers for proof of work, and how large shelves behave in the Tor network (8.5).

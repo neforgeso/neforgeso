@@ -311,13 +311,9 @@ fn what_is_added() {
     assert!(library.copy(&place.dir("stick")).is_err(), "nothing to copy");
     assert!(!place.0.join("stick/neforgeso").exists());
 
-    for (name, content) in [
-        ("a.epub", b"no zip".as_slice()),
-        ("a.pdf", b"text"),
-        ("a.jpg", b"\xff\xd8\xff"),
-        ("a.bin", b"a\0b"),
-        ("a..b", b""),
-    ] {
+    for (name, content) in
+        [("a.epub", b"no zip".as_slice()), ("a.pdf", b"text"), ("a.jpg", b"\xff\xd8\xff"), ("a.bin", b"a\0b")]
+    {
         assert!(add(&place.file(name, content), &details("A")).is_err(), "{name}");
     }
     let wrong = |change: fn(&mut Details)| {

@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The folder of the protocol (`docs/protocol.md`, 8.1): `neforgeso/v0/` on a disk, a stick or a web server. Nothing in
 //! it is believed: what is read has its hash checked here, and its meaning in `neforgeso-core`.
-//!
-//! The protocol leaves the form of two files open. Here `lists/<id>/state` is a JSON string, `lists/<id>/keys` a JSON
-//! array of strings, both canonical and holding ids; `<id>` is the 64 digits without `sha256:`, because file systems
-//! of sticks take no colon.
 
 use std::{
     fs,
