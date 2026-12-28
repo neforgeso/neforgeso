@@ -21,6 +21,8 @@ pub const MAX_UNPACKED: u64 = 1 << 30;
 pub const MAX_FILES: usize = 20_000;
 /// The most places that are named; the rest is only counted.
 const MAX_FINDINGS: usize = 1000;
+/// The longest a file name or a text in a finding gets, in characters: both may come from the book.
+const MAX_SAID: usize = 1024;
 
 /// The rules, numbered as in `docs/epub.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -69,19 +71,29 @@ pub struct Report {
 }
 
 impl Report {
-    fn refuse(&mut self, rule: Rule, file: &str, line: Option<usize>, what: impl Into<String>) {
+    fn refuse(&mut self, rule: Rule, file: &str, line: Option<usize>, what: impl AsRef<str>) {
         if self.refused.len() < MAX_FINDINGS {
-            self.refused.push(Finding { rule, file: file.into(), line, what: what.into() });
+            self.refused.push(Finding { rule, file: said(file), line, what: said(what.as_ref()) });
         } else {
             self.more += 1;
         }
     }
 
-    fn hint(&mut self, rule: Rule, file: &str, line: Option<usize>, what: impl Into<String>) {
+    fn hint(&mut self, rule: Rule, file: &str, line: Option<usize>, what: impl AsRef<str>) {
         if self.hints.len() < MAX_FINDINGS {
-            self.hints.push(Finding { rule, file: file.into(), line, what: what.into() });
+            self.hints.push(Finding { rule, file: said(file), line, what: said(what.as_ref()) });
         }
     }
+
+    /// How many places break a rule, named or not.
+    fn count(&self) -> usize {
+        self.refused.len() + self.more
+    }
+}
+
+/// A text for people to read: control characters, which could change a terminal, are replaced, and it has an end.
+fn said(text: &str) -> String {
+    text.chars().take(MAX_SAID).map(|c| if c.is_control() { char::REPLACEMENT_CHARACTER } else { c }).collect()
 }
 
 /// The files of a book by their paths.

@@ -7,9 +7,14 @@ use kernoid_markup::xml::Event;
 
 use crate::{Files, Report, Rule, content::resolve, xml};
 
+const OCF: &str = "urn:oasis:names:tc:opendocument:xmlns:container";
+/// The namespace of `epub:type`.
+pub(crate) const OPS: &str = "http://www.idpf.org/2007/ops";
+
 const CONTAINER: &str = "META-INF/container.xml";
 const OPF: &str = "http://www.idpf.org/2007/opf";
 const DC: &str = "http://purl.org/dc/elements/1.1/";
+const MODIFIED: &str = "date of its last change (`dcterms:modified`)";
 
 /// How a file is looked at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,8 +24,10 @@ pub(crate) enum Kind {
     /// Which text goes with which sound, for reading along.
     Overlay,
     Css,
-    /// Pictures, sounds, fonts, and the old table of contents, which nobody reads any more.
-    Other,
+    /// Pictures, sounds and fonts.
+    Media,
+    /// The old table of contents, which nobody reads any more.
+    Ncx,
 }
 
 /// What the rest of the check needs to know.
@@ -32,20 +39,59 @@ pub(crate) struct Package {
     pub nav: Option<String>,
 }
 
-/// The core media types of EPUB 3.3 (3.2) without scripts.
-fn kind(media: &str) -> Option<Kind> {
-    Some(match media.split(';').next().unwrap_or_default().trim() {
-        "application/xhtml+xml" => Kind::Chapter,
-        "image/svg+xml" => Kind::Svg,
-        "application/smil+xml" => Kind::Overlay,
-        "text/css" => Kind::Css,
-        "image/gif" | "image/jpeg" | "image/png" | "image/webp" => Kind::Other,
-        "audio/mpeg" | "audio/mp4" | "audio/ogg" => Kind::Other,
-        "font/ttf" | "font/otf" | "font/woff" | "font/woff2" => Kind::Other,
-        "application/font-sfnt" | "application/vnd.ms-opentype" | "application/font-woff" => Kind::Other,
-        "application/x-dtbncx+xml" => Kind::Other,
+/// The core media types of EPUB 3.3 (3.2) without scripts, and how the names of such files end: some programs go by that.
+fn kind(media: &str) -> Option<(Kind, &'static [&'static str])> {
+    Some(match media {
+        "application/xhtml+xml" => (Kind::Chapter, &["xhtml", "html", "htm", "xht", "xml"]),
+        "image/svg+xml" => (Kind::Svg, &["svg"]),
+        "application/smil+xml" => (Kind::Overlay, &["smil"]),
+        "text/css" => (Kind::Css, &["css"]),
+        "image/gif" => (Kind::Media, &["gif"]),
+        "image/jpeg" => (Kind::Media, &["jpg", "jpeg", "jpe", "jfif"]),
+        "image/png" => (Kind::Media, &["png"]),
+        "image/webp" => (Kind::Media, &["webp"]),
+        "audio/mpeg" => (Kind::Media, &["mp3", "mpga"]),
+        "audio/mp4" => (Kind::Media, &["m4a", "mp4", "aac"]),
+        "audio/ogg" => (Kind::Media, &["opus", "ogg", "oga"]),
+        "font/ttf" | "font/otf" | "application/font-sfnt" | "application/vnd.ms-opentype" => {
+            (Kind::Media, &["ttf", "otf", "ttc", "otc"])
+        }
+        "font/woff" | "application/font-woff" => (Kind::Media, &["woff"]),
+        "font/woff2" => (Kind::Media, &["woff2"]),
+        "application/x-dtbncx+xml" => (Kind::Ncx, &["ncx"]),
         _ => return None,
     })
+}
+
+/// Whether a picture, sound or font begins as one of its type has to; anything else could be a page or a style sheet.
+fn begins_right(media: &str, bytes: &[u8]) -> bool {
+    let begins = |all: &[&[u8]]| all.iter().any(|one| bytes.starts_with(one));
+    match media {
+        "image/gif" => begins(&[b"GIF87a", b"GIF89a"]),
+        "image/jpeg" => begins(&[b"\xff\xd8\xff"]),
+        "image/png" => begins(&[b"\x89PNG\r\n\x1a\n"]),
+        "image/webp" => begins(&[b"RIFF"]) && bytes.get(8..12) == Some(b"WEBP"),
+        // With a tag in front, or right with the first frame.
+        "audio/mpeg" => begins(&[b"ID3"]) || matches!(bytes, [0xff, second, ..] if second & 0xe0 == 0xe0),
+        "audio/mp4" => bytes.get(4..8) == Some(b"ftyp"),
+        "audio/ogg" => begins(&[b"OggS"]),
+        "font/woff" | "application/font-woff" => begins(&[b"wOFF"]),
+        "font/woff2" => begins(&[b"wOF2"]),
+        _ => begins(&[b"\0\x01\0\0", b"OTTO", b"true", b"ttcf"]),
+    }
+}
+
+/// `2026-01-31T12:00:00Z`, the only way EPUB 3.3 (5.5.5) allows.
+fn is_date(text: &str) -> bool {
+    let form = text.len() == 20
+        && text.bytes().zip(b"0000-00-00T00:00:00Z").all(|(byte, form)| match form {
+            b'0' => byte.is_ascii_digit(),
+            _ => byte == *form,
+        });
+    let within = |from: usize, least, most| {
+        text.get(from..from + 2).and_then(|part| part.parse::<u8>().ok()).is_some_and(|n| (least..=most).contains(&n))
+    };
+    form && within(5, 1, 12) && within(8, 1, 31) && within(11, 0, 23) && within(14, 0, 59) && within(17, 0, 60)
 }
 
 #[derive(Debug, Default)]
@@ -62,13 +108,23 @@ fn root(files: &Files, report: &mut Report) -> Option<String> {
         report.refuse(Rule::Archive, CONTAINER, None, "it is missing");
         return None;
     };
-    let mut roots = Vec::new();
-    xml::read(CONTAINER, container, false, report, |_, event, _| {
-        if let Event::Start(tag) | Event::Empty(tag) = event
-            && tag.local == "rootfile"
-        {
-            roots.push(tag.attribute("full-path").unwrap_or_default().to_owned());
+    let (mut roots, mut path) = (Vec::new(), Vec::new());
+    xml::read(CONTAINER, container, false, report, |report, event, line| match event {
+        Event::Start(tag) | Event::Empty(tag) => {
+            let name = if tag.namespace == OCF { tag.local } else { "" };
+            let place = path.iter().map(String::as_str).eq(["container", "rootfiles"]);
+            if place && name == "rootfile" {
+                roots.push(tag.attribute("full-path").unwrap_or_default().to_owned());
+            } else if tag.local == "rootfile" {
+                let what = "`<rootfile>` in another place or namespace than EPUB's";
+                report.refuse(Rule::Package, CONTAINER, line(tag.span.start), what);
+            }
+            if matches!(event, Event::Start(_)) {
+                path.push(name.to_owned());
+            }
         }
+        Event::End(_) => drop(path.pop()),
+        _ => {}
     });
     if roots.len() != 1 {
         report.refuse(Rule::Package, CONTAINER, None, format!("it names {} packages, not one", roots.len()));
@@ -84,17 +140,33 @@ fn root(files: &Files, report: &mut Report) -> Option<String> {
 pub(crate) fn read(files: &Files, report: &mut Report) -> Option<Package> {
     let root = root(files, report)?;
     let (mut items, mut spine) = (BTreeMap::<String, Item>::new(), Vec::new());
-    let (mut path, mut said) = (Vec::<String>::new(), BTreeMap::<&str, usize>::new());
-    // The identifier the package names as its own, and those there are.
+    let (mut path, mut said) = (Vec::<String>::new(), BTreeSet::<&str>::new());
+    // The identifier the package names as its own, and those that say something.
     let (mut own, mut ids) = (None, BTreeSet::new());
-    let mut current = None;
+    let mut parts = [("metadata", 0), ("manifest", 0), ("spine", 0)];
+    // What is being read about the book, its text so far, and its id.
+    let mut current: Option<(&str, String, String)> = None;
     xml::read(&root, &files[&root], false, report, |report, event, line| match event {
         Event::Start(tag) | Event::Empty(tag) => {
             let get = |name| tag.attribute(name).unwrap_or_default().to_owned();
-            let inside: Vec<&str> = path.iter().map(String::as_str).collect();
+            let at = || line(tag.span.start);
+            // Only the uppermost elements matter.
+            let inside = match path.as_slice() {
+                [] => "",
+                [package] if package == "package" => "package",
+                [package, part] if package == "package" => part.as_str(),
+                _ => "deeper",
+            };
+            let part = matches!(tag.local, "metadata" | "manifest" | "spine") && inside == "package";
+            let entry = matches!(tag.local, "item" | "itemref") && matches!(inside, "manifest" | "spine");
+            if tag.namespace != OPF && (part || entry) {
+                let what =
+                    format!("`<{}>` is in the namespace {:?}, not in that of the package", tag.local, tag.namespace);
+                report.refuse(Rule::Package, &root, at(), what);
+            }
             current = None;
-            match (inside.as_slice(), tag.local) {
-                ([], local) => {
+            match (inside, tag.local) {
+                ("", local) => {
                     let version = get("version");
                     if local != "package" || tag.namespace != OPF {
                         report.refuse(Rule::Package, &root, None, "this is no package of an EPUB");
@@ -103,61 +175,66 @@ pub(crate) fn read(files: &Files, report: &mut Report) -> Option<Package> {
                     }
                     own = Some(get("unique-identifier"));
                 }
-                (["package", "metadata"], local @ ("identifier" | "title" | "language")) if tag.namespace == DC => {
-                    current = ["identifier", "title", "language"].into_iter().find(|name| *name == local);
-                    if local == "identifier" {
-                        ids.insert(get("id"));
-                    }
+                ("metadata", local) if tag.namespace == DC => {
+                    current = ["identifier", "title", "language"]
+                        .into_iter()
+                        .find(|name| *name == local)
+                        .map(|name| (name, String::new(), get("id")));
                 }
-                (["package", "metadata"], "meta")
-                    if get("property") == "dcterms:modified" && tag.attribute("refines").is_none() =>
-                {
-                    current = Some("date of its last change (`dcterms:modified`)");
+                _ if tag.namespace != OPF => {}
+                ("package", local) => {
+                    parts.iter_mut().filter(|(name, _)| *name == local).for_each(|(_, count)| *count += 1);
                 }
-                (["package", "manifest"], "item") => {
+                ("metadata", "meta") if get("property") == "dcterms:modified" && tag.attribute("refines").is_none() => {
+                    current = Some((MODIFIED, String::new(), String::new()));
+                }
+                ("manifest", "item") => {
                     let item = Item {
                         href: get("href"),
-                        media: get("media-type"),
+                        media: get("media-type").split(';').next().unwrap_or_default().trim().to_owned(),
                         nav: get("properties").split_whitespace().any(|one| one == "nav"),
-                        line: line(tag.span.start),
+                        line: at(),
                     };
                     let id = get("id");
                     if items.insert(id.clone(), item).is_some() {
-                        report.refuse(
-                            Rule::Files,
-                            &root,
-                            line(tag.span.start),
-                            format!("two files have the id {id:?}"),
-                        );
+                        report.refuse(Rule::Files, &root, at(), format!("two files have the id {id:?}"));
                     }
                 }
-                (["package", "spine"], "itemref") => {
-                    spine.push((get("idref"), get("linear") != "no", line(tag.span.start)));
-                }
+                ("spine", "itemref") => spine.push((get("idref"), get("linear") != "no", at())),
                 _ => {}
             }
             if matches!(event, Event::Start(_)) {
-                path.push(tag.local.to_owned());
+                path.push(if tag.namespace == OPF { tag.local.to_owned() } else { String::new() });
             } else {
                 current = None;
             }
         }
         Event::Text(text) => {
-            if let Some(name) = current
-                && !text.text.trim().is_empty()
-            {
-                *said.entry(name).or_default() += 1;
-                current = None;
+            if let Some((_, said, _)) = &mut current {
+                said.push_str(&text.text);
             }
         }
-        Event::End(_) => {
+        Event::End(end) => {
             path.pop();
-            current = None;
+            let Some((name, text, id)) = current.take().filter(|(_, text, _)| !text.trim().is_empty()) else { return };
+            if name == MODIFIED && !is_date(text.trim()) {
+                let what = format!("the {MODIFIED} is {:?}, not like 2026-01-31T12:00:00Z", text.trim());
+                report.refuse(Rule::Package, &root, line(end.span.start), what);
+            }
+            if name == "identifier" {
+                ids.insert(id);
+            }
+            said.insert(name);
         }
         _ => {}
     });
-    for needed in ["identifier", "title", "language", "date of its last change (`dcterms:modified`)"] {
-        if !said.contains_key(needed) {
+    for (part, count) in parts {
+        if count != 1 {
+            report.refuse(Rule::Package, &root, None, format!("it has `<{part}>` {count} times, not once"));
+        }
+    }
+    for needed in ["identifier", "title", "language", MODIFIED] {
+        if !said.contains(needed) {
             report.refuse(Rule::Package, &root, None, format!("the {needed} is missing"));
         }
     }
@@ -169,7 +246,9 @@ pub(crate) fn read(files: &Files, report: &mut Report) -> Option<Package> {
     let mut navs = 0;
     let mut paths = BTreeMap::new();
     for (id, item) in &items {
-        let Some(path) = resolve(&root, &item.href).filter(|path| files.contains_key(path)) else {
+        // The path is kept once, however many entries name it.
+        let path = resolve(&root, &item.href).and_then(|path| files.get_key_value(&path));
+        let Some((path, bytes)) = path else {
             let (rule, what) = if item.href.contains("://") || item.href.starts_with("//") {
                 (Rule::Local, "is not in the book")
             } else {
@@ -178,23 +257,29 @@ pub(crate) fn read(files: &Files, report: &mut Report) -> Option<Package> {
             report.refuse(rule, &root, item.line, format!("the file {:?} {what}", item.href));
             continue;
         };
-        let kind = kind(&item.media);
-        if kind.is_none() {
-            report.refuse(
-                Rule::Files,
-                &root,
-                item.line,
-                format!("{path}: files of type {:?} are not allowed", item.media),
-            );
+        let known = kind(&item.media);
+        let wrong = match known {
+            None => format!("files of type {:?} are not allowed", item.media),
+            Some((_, endings)) if !endings.contains(&ending(path).as_str()) => {
+                format!("the name of a file of type {:?} has to end with {}", item.media, endings.join(" or "))
+            }
+            Some((Kind::Media, _)) if !begins_right(&item.media, bytes) => {
+                format!("its content is not of the type {:?}, or it is encrypted or obfuscated", item.media)
+            }
+            _ => String::new(),
+        };
+        if !wrong.is_empty() {
+            report.refuse(Rule::Files, &root, item.line, format!("{path}: {wrong}"));
         }
+        let kind = known.map_or(Kind::Media, |(kind, _)| kind);
         if item.nav {
             navs += 1;
             package.nav = Some(path.clone());
-            if kind != Some(Kind::Chapter) {
+            if kind != Kind::Chapter {
                 report.refuse(Rule::Package, &root, item.line, "the table of contents is no XHTML");
             }
         }
-        if package.files.insert(path.clone(), kind.unwrap_or(Kind::Other)).is_some() {
+        if package.files.insert(path.clone(), kind).is_some() {
             report.refuse(Rule::Files, &root, item.line, format!("{path} is listed twice"));
         }
         paths.insert(id.as_str(), path);
@@ -211,7 +296,7 @@ pub(crate) fn read(files: &Files, report: &mut Report) -> Option<Package> {
 
     let mut placed = BTreeSet::new();
     for (id, _, line) in &spine {
-        let Some(path) = paths.get(id.as_str()) else {
+        let Some(&path) = paths.get(id.as_str()) else {
             // If the file is missing, that has been said.
             if !items.contains_key(id) {
                 report.refuse(Rule::Order, &root, *line, format!("the order names {id:?}, which is no file"));
@@ -234,4 +319,10 @@ pub(crate) fn read(files: &Files, report: &mut Report) -> Option<Package> {
         }
     }
     Some(package)
+}
+
+/// What stands after the last dot of a name, in lower case.
+fn ending(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    name.rsplit_once('.').map(|(_, ending)| ending.to_ascii_lowercase()).unwrap_or_default()
 }

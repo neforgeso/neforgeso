@@ -2,20 +2,27 @@
 //! Rule 7: every document is well-formed XML in UTF-8, read by kernoid's strict reader. That one refuses two things that
 //! books have and that do no harm: `<!DOCTYPE html>` and processing instructions. Both are blanked out before (a wish to
 //! kernoid: settings for them). In the 105 books measured on 2026-12-28 nothing else was refused.
+//!
+//! Chapters are also read as HTML by some programs. What the two would read differently is refused here, as far as it
+//! concerns processing instructions, and otherwise in `content`.
 
 use std::cell::Cell;
 
-use kernoid_markup::xml::{ErrorKind, Event, Limits, Reader};
+use kernoid_markup::xml::{ErrorKind, Event, Limits, Reader, is_xml_char};
 
 use crate::{Report, Rule};
 
 const LIMITS: Limits = Limits { size: 64 << 20, depth: 512, attributes: 256, name: 1024 };
 
-/// Reads a document and gives each event with its line, if asked for, to `each`. `html` allows `<!DOCTYPE html>`.
+/// The longest name of a namespace, in bytes. kernoid copies it for every element and attribute, so a long one would fill
+/// the memory (a wish to kernoid: share it, or a limit). The longest in the 105 books has 47.
+const MAX_NAMESPACE: usize = 256;
+
+/// Reads a document and gives each event with its line, if asked for, to `each`. `chapter` allows `<!DOCTYPE html>`.
 pub(crate) fn read(
     file: &str,
     bytes: &[u8],
-    html: bool,
+    chapter: bool,
     report: &mut Report,
     mut each: impl FnMut(&mut Report, &Event, &dyn Fn(usize) -> Option<usize>),
 ) {
@@ -31,13 +38,11 @@ pub(crate) fn read(
     let Ok(text) = std::str::from_utf8(bytes) else {
         return report.refuse(Rule::Xml, file, None, "not UTF-8");
     };
-    let (text, sheets) = blank(text, html);
-    for at in sheets {
-        report.refuse(Rule::Passive, file, line(at), "a style sheet by `<?xml-stylesheet?>`, which can run code");
-    }
+    let blanked = blank(text, chapter, &mut |rule, at, what| report.refuse(rule, file, line(at), what));
+    let Some(text) = blanked else { return };
     let stop = |report: &mut Report, error: kernoid_markup::xml::Error| {
         let what = match error.kind {
-            ErrorKind::Dtd if html => "a document type other than `<!DOCTYPE html>`".into(),
+            ErrorKind::Dtd if chapter => "a document type other than `<!DOCTYPE html>`".into(),
             kind => kind.to_string(),
         };
         report.refuse(Rule::Xml, file, line(error.position), what);
@@ -55,18 +60,35 @@ pub(crate) fn read(
     }
 }
 
+fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+
+/// The attributes of a tag as they are written, up to the first that is not well-formed.
+pub(crate) fn attributes(tag: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut rest = tag.find(is_space).map_or("", |at| &tag[at..]);
+    std::iter::from_fn(move || {
+        let (name, after) = rest.split_once('=')?;
+        let after = after.trim_start_matches(is_space);
+        let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (value, after) = after[1..].split_once(quote)?;
+        rest = after;
+        Some((name.trim_matches(is_space), value))
+    })
+}
+
 /// Puts spaces in the place of `<!DOCTYPE html>` before the root element, and of processing instructions, so that every
-/// other byte stays where it was. Also gives where an `<?xml-stylesheet?>` was.
-fn blank(text: &str, html: bool) -> (String, Vec<usize>) {
+/// other byte stays where it was. What is no such instruction in well-formed XML stays, for the reader to refuse.
+/// `None` if the reader must not see the text at all.
+fn blank(text: &str, chapter: bool, refuse: &mut dyn FnMut(Rule, usize, &str)) -> Option<String> {
     let mut bytes = text.as_bytes().to_vec();
-    let mut sheets = Vec::new();
     let mut blank = |from: usize, to: usize| {
         bytes[from..to].iter_mut().filter(|byte| **byte != b'\n').for_each(|byte| *byte = b' ');
     };
     let after = |from: usize, close: &str| text[from..].find(close).map_or(text.len(), |at| from + at + close.len());
     let start = text.len() - text.trim_start_matches('\u{feff}').len();
     // The XML declaration is no processing instruction; the reader reads it.
-    let declared = text[start..].strip_prefix("<?xml").is_some_and(|rest| rest.starts_with([' ', '\t', '\r', '\n']));
+    let declared = text[start..].strip_prefix("<?xml").is_some_and(|rest| rest.starts_with(is_space));
     let mut at = if declared { after(start, "?>") } else { start };
     let mut prolog = true;
     while let Some(next) = text[at..].find('<') {
@@ -76,21 +98,26 @@ fn blank(text: &str, html: bool) -> (String, Vec<usize>) {
             after(from + 4, "-->")
         } else if rest.starts_with("<![CDATA[") {
             after(from, "]]>")
-        } else if let Some(inside) = rest.strip_prefix("<?") {
-            let to = after(from, "?>");
-            let target = inside.split(|c: char| c.is_whitespace() || c == '?').next().unwrap_or_default();
-            if target.eq_ignore_ascii_case("xml-stylesheet") {
-                sheets.push(from);
-            }
-            // A second XML declaration, or one without its end, is for the reader to refuse.
-            if !target.is_empty() && !target.eq_ignore_ascii_case("xml") && text[..to].ends_with("?>") {
-                blank(from, to);
+        } else if rest.starts_with("<?") {
+            let to = after(from + 2, "?>");
+            if let Some(inside) = text[from + 2..to].strip_suffix("?>") {
+                let target = inside.split(is_space).next().unwrap_or_default();
+                if target.eq_ignore_ascii_case("xml-stylesheet") {
+                    refuse(Rule::Passive, from, "a style sheet by `<?xml-stylesheet?>`, which can run code");
+                }
+                if chapter && inside.contains('>') {
+                    refuse(Rule::Xml, from, "a processing instruction with `>` in it, where it would end in HTML");
+                }
+                // A second XML declaration is for the reader to refuse.
+                if is_target(target) && !target.eq_ignore_ascii_case("xml") && inside.chars().all(is_xml_char) {
+                    blank(from, to);
+                }
             }
             to
         } else if let Some(inside) = rest.strip_prefix("<!DOCTYPE") {
             let to = after(from, ">");
             let said = inside.split('>').next().unwrap_or_default();
-            if html && prolog && said.starts_with([' ', '\t', '\r', '\n']) && said.trim() == "html" {
+            if chapter && prolog && said.starts_with(is_space) && said.trim_matches(is_space) == "html" {
                 blank(from, to);
             }
             // Only one.
@@ -108,15 +135,36 @@ fn blank(text: &str, html: bool) -> (String, Vec<usize>) {
                 }
                 false
             });
-            close.map_or(text.len(), |(close, _)| from + close + 1)
+            let to = close.map_or(text.len(), |(close, _)| from + close + 1);
+            let tag = &text[from..to];
+            if tag.contains("xmlns")
+                && attributes(tag).any(|(name, value)| name.starts_with("xmlns") && value.len() > MAX_NAMESPACE)
+            {
+                refuse(Rule::Xml, from, &format!("the name of a namespace is longer than {MAX_NAMESPACE} bytes"));
+                return None;
+            }
+            to
         };
     }
-    (String::from_utf8(bytes).expect("only whole tokens are replaced, by spaces"), sheets)
+    Some(String::from_utf8(bytes).expect("only whole tokens are replaced, by spaces"))
+}
+
+/// Whether a processing instruction may begin with this name; kernoid's test for names is not public. Names beyond ASCII
+/// are left to the reader, which refuses the instruction.
+fn is_target(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::blank;
+    use super::attributes;
+
+    fn blank(text: &str, chapter: bool) -> (String, Vec<usize>) {
+        let mut refused = Vec::new();
+        let text = super::blank(text, chapter, &mut |_, at, _| refused.push(at));
+        (text.unwrap_or_default(), refused)
+    }
 
     #[test]
     fn only_what_does_no_harm_is_blanked() {
@@ -129,6 +177,8 @@ mod tests {
         same("<!DOCTYPE html PUBLIC \"x\" \"y\"><a/>");
         same("<!DOCTYPE html [<!ENTITY a \"b\">]><a/>");
         same("<!DOCTYPE htmlx><a/>");
+        same("<!DOCTYPE html\u{a0}><a/>");
+        same("<a><?1 x?><?x \u{1}?><?x+y?><??></a>");
         same("<a><!DOCTYPE html></a>");
         same("<a/><?xml version='1.0'?>");
         same("<!-- <?x?> --><a><![CDATA[<?x?>]]></a>");
@@ -138,5 +188,14 @@ mod tests {
         assert_eq!(blank("<!DOCTYPE html><a/>", false).0, "<!DOCTYPE html><a/>");
         assert_eq!(blank("<?xml-stylesheet href='a'?><a/>", true).1, [0]);
         ["<?", "<?x", "<!DOCTYPE", "<a b='", "<!--", "<", ""].into_iter().for_each(same);
+    }
+
+    #[test]
+    fn attributes_as_written() {
+        let all = |tag| attributes(tag).collect::<Vec<_>>();
+        assert_eq!(all("<a b = 'x=\"1' \n c=\"&gt;>\"/>"), [("b", "x=\"1"), ("c", "&gt;>")]);
+        assert_eq!(all("<a/>"), []);
+        assert_eq!(all("<a b='1' c d='2'>"), [("b", "1"), ("c d", "2")]);
+        assert_eq!(all("<a b='1"), []);
     }
 }
