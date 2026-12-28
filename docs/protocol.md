@@ -5,7 +5,7 @@ nav_order: 2
 
 # The protocol between nodes
 
-**Draft 0.6, 2026-12-28.** A proposal, to be discussed. No software speaks it yet, and everything in it may change. Decided are
+**Draft 0.7, 2026-12-28.** A proposal, to be discussed. No software speaks it yet, and everything in it may change. Decided are
 pledges for whole shelves, silent nodes, and, from the first version on, Tor, direct ways through routers and private networks. Two independent reviews on paper attacked earlier drafts, and a small simulation played section 6 with a hundred nodes; what they found is worked in
 here. What is not settled is marked **OPEN**. The principles come from the
 [whitepaper](https://github.com/neforgeso/whitepaper), sections 3 and 4.
@@ -43,9 +43,11 @@ No message puts a work on somebody else's node, none deletes anything there, and
 - **Hashes** are SHA-256, written `sha256:` and 64 lowercase hex digits.
 - **Keys** are kernoid's hybrid keys: Ed25519 and ML-DSA-65 together, and both signatures MUST hold. A key's id is the hash of its
   bytes. A key takes 1,984 bytes, a signature 3,373.
-- **Signed objects** are signed events of kernoid (KPR 0013) under the domain `neforgeso`. The members `type`, `kind`, `time`, `seq` and
+- **Signed objects** are signed events of kernoid (KPR 0013) in the domain named below. The members `type`, `kind`, `time`, `seq` and
   `prev` belong to the event; everything named in this document stands beside them. A signed object is named by the id of its event
   and fetched under that id.
+- **The domain** is what kernoid calls the pair of a label, `neforgeso/crypt`, and a scheme, `neforgeso`. The label goes into every signature, also into those made directly, and into the keys
+  derived from a seed. So a signature made here is valid in no other program. If the label changed, all keys and signatures would be void. The scheme is not used by this protocol.
 - **One key, one list.** As events, a list's key signs nothing but that list's founding record, states and changes of key. A node's holdings are signed with the node's own
   key.
 - **The id of a node** is the id of its list of holdings (section 4.1), the id of an operator that of its list of nodes. Both stay the same when a key changes.
@@ -258,7 +260,7 @@ A change of key is valid **without the log**. It is entered there as soon as pos
 | `size` | the bytes of the manifest and all files together, so that a node knows beforehand whether there is room; a work of another size is treated as `missing` |
 | `class` | `text`: up to 64 MiB, at least five copies; `large`: everything else, at least three (section 6.1) |
 | `changed` | the number of the state in which the entry was added, or in which its `class` last changed. Nothing else raises it |
-| `sponsor` | the id of the operator who brought the work in; valid only if that operator says so too (see below) |
+| `sponsor` | the id of the operator who brought the work in, if there is one; valid only if that operator says so too (see below). Without it the entry is just as valid, for example in a catalogue kept on a single device; the work then depends on the pledges for its shelf alone |
 | `rights` | per country (ISO 3166-1, or `*`): `public-domain`, `licence` with its SPDX name, `consent` – these three are cleared – or `unknown`. `since` is the number of the state since which it has been cleared without a break |
 | `removed` | the day and the reason, if the catalogue no longer recommends the work |
 
@@ -583,12 +585,14 @@ What is said is the same on all of them. An open node SHOULD offer at least two,
 ```
 neforgeso/
   v0/
-    bytes/ab/cdef…       bytes under their hash, split after two digits
-    signed/ab/cdef…      signed objects under their id
-    lists/<id>/state     the newest state of a list
-    lists/<id>/keys      the ids of its changes of key, in order
-    log/<origin>/…       the log
+    bytes/sha256/ab/<hex>    bytes under their hash
+    signed/sha256/ab/<hex>   signed objects under their id
+    lists/<id>/state         the newest state of a list
+    lists/<id>/keys          the ids of its changes of key, in order
+    log/<origin>/…           the log
 ```
+
+`<hex>` is all 64 digits of the hash, and `ab` stands for the first two of them. This is how `kernoid-blob` keeps files in a folder, so a node's store and a stick look the same.
 
 The folder is complete in itself: founding records with their keys are in `signed`, so a reader can check, search and read without any network. A node can start
 from it. Whoever puts it on an ordinary web server has a mirror.
