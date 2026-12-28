@@ -5,7 +5,7 @@ nav_order: 2
 
 # The protocol between nodes
 
-**Draft 0.5, 2026-12-28.** A proposal, to be discussed. No software speaks it yet, and everything in it may change. Decided are
+**Draft 0.6, 2026-12-28.** A proposal, to be discussed. No software speaks it yet, and everything in it may change. Decided are
 pledges for whole shelves, silent nodes, and, from the first version on, Tor, direct ways through routers and private networks. Two independent reviews on paper attacked earlier drafts, and a small simulation played section 6 with a hundred nodes; what they found is worked in
 here. What is not settled is marked **OPEN**. The principles come from the
 [whitepaper](https://github.com/neforgeso/whitepaper), sections 3 and 4.
@@ -89,6 +89,8 @@ A catalogue entry takes about 400 bytes, a hybrid signature 4,500 as text. That 
 - A node MUST check size and both hashes of every file. It stops fetching when a file is longer than announced. A work that fails is treated
   like one that cannot be found (section 4.6, `missing`).
 - Before it hands on a chunk or uses it for `prove`, a node MUST check it against `tree`. So damage is noticed when it is read.
+- `media` names the format: `application/epub+zip`, `application/pdf` for PDF/A, or a text format such as `text/plain`, `text/markdown` or `application/json`. Everything textual is plain text in UTF-8. The reader formats only Markdown and shows all others as
+  they are written; it runs nothing and loads nothing.
 - A manifest carries no title and no author. Those are in the catalogues, where they can be corrected.
 
 ### 3.2 Paths
@@ -302,7 +304,7 @@ novel next to a banned pamphlet. The state of a catalogue says how many bits it 
   to show it gives up the shelf.
 - `rights_in` limits the pledge to works whose rights the catalogue records as cleared in that country, with a `since` not higher than `up_to`. Whoever uses it trusts the catalogue in this.
 - If a work changes its class, it moves to another shelf. A node keeps it until enough copies are pledged there.
-- The state of the holdings carries `"notice_days": 180`, valid for all pledges (**OPEN:** the length), and `"supports"`: the catalogues from
+- The state of the holdings carries `"notice_days": 90`, valid for all pledges, and `"supports"`: the catalogues from
   which the node takes on shelves.
 - **Giving notice** adds `"until": "2027-08-01"`, at least the days of notice ahead. Until then the pledge holds. `"at_least_until"` promises a fixed term.
 - An entry that disappears without notice is a broken pledge. Its copies stop counting at once.
@@ -340,7 +342,9 @@ Nobody can prove by technical means who an operator is. So lists of the kind `op
 
 - Operators are counted by their id, never by their name. The same operator on two lists counts once.
 - An operator chooses which of these lists to follow, and puts them in order. If they disagree about a country, the first one holds.
-- falkOSS keeps one; others can keep their own. **OPEN:** how an operator is checked before being listed.
+- falkOSS keeps one; others can keep their own. On the list of falkOSS, two operators already on it vouch for a new one, and falkOSS talks to
+  them in person; the first ones it takes in itself.
+- Private people are listed only if they agree to having their name and country there. The list can be changed, so a name can be taken out of the current state again. The log carries nothing but ids.
 - What remains: one person can appear with two keys if the keeper of a list does not notice, and whoever follows a careless list counts what it lets in.
 
 ## 5. The messages
@@ -465,11 +469,18 @@ private network does not count.
 - **Copies there:** all of these.
 - **Copies that stay:** without those under notice.
 
-**How many.** The **minimum** is five copies, or three for the class `large`. The **aim** for texts is one more, six: until a loss is noticed and made good, weeks go by, and the sixth copy bridges them. In the simulation, with the other rules the same,
-texts were below the minimum for 0.02 % of the time with it, and for 1.4 % without. For `large` the aim is three as well (**OPEN:** whether one more is worth the space).
+**How many.** Numbers of copies, countries and witnesses are primes, and each has a minimum and an aim:
 
-**A work is short** if fewer copies stay than the aim, or if they are in fewer than three countries (**OPEN:** the number of
-countries). It is counted by work, never by shelf, because a shelf may be kept five times and one book in it only twice.
+| | Minimum | Aim |
+|---|---|---|
+| copies, class `text` | 5 | 7 |
+| copies, class `large` | 3 | 5 |
+| countries | 3 | 5 |
+
+Until a loss is noticed and made good, weeks go by, and the copies between minimum and aim bridge them. In a simulation of texts they were below five copies for 1.4 % of the time when the aim was
+five copies in three countries, and for less than 0.01 % with the numbers given here.
+
+**A work is short** if fewer copies stay than the aim, or if they are in fewer countries than the aim. It is counted by work, never by shelf, because a shelf may be kept five times and one book in it only twice.
 
 - **A work nobody can deliver is not short but lost.** The software shows it. It sets off no copying, since a further empty place on a shelf helps nobody.
 - **New works** and works that changed their class are given 14 days, so that the holders of the shelf can follow.
@@ -483,7 +494,7 @@ Two nodes that follow different lists may count differently; this is intended.
 
 **Every open node checks every pledge for the catalogues it supports, also for shelves it does not keep.** Otherwise those who could help would never learn of a loss.
 
-- **A sample, about once a month,** at random times: four works on the shelf, chosen at random, one random chunk each with `get`. The node fetches the
+- **A sample, about once a month,** at random times: five works on the shelf, chosen at random, one random chunk each with `get`. The node fetches the
   manifests for this, but not the works.
 - **Every third round as a stranger:** through Tor, without naming itself. The asked node proves its key all the same, so the answer can be held against it. Whoever answers a known node but says `unknown` to a stranger has failed. `busy` to a stranger is
   shown to the operator of the checking node, but is no failure, since a flood can be the reason.
@@ -500,7 +511,7 @@ Two nodes that follow different lists may count differently; this is intended.
 - If the node answers but lacks a work, the copy of **this work** has failed. If three different works have failed, or the node does not answer at all, the whole pledge has.
 - One successful round after that, with the failed works in it, makes it good again.
 
-One hundred operators who each check 1,024 shelves with five holders move at most 5 GB a month each. **OPEN:** above that, each node checks only a share of the shelves, chosen anew each month; the others stay
+One hundred operators who each check 1,024 shelves with seven holders move at most 9.4 GB a month each. **OPEN:** above that, each node checks only a share of the shelves, chosen anew each month; the others stay
 unchecked for it, which does no harm.
 
 Each node also reads its own copies again in turn, and replaces damaged chunks from other holders.
@@ -529,7 +540,7 @@ The lowest goes first; each further place waits six hours longer, or one hour if
 
 ### 6.5 Too many copies
 
-The operator with the highest rank among the holders MAY leave a shelf early, with 30 days' notice, marked `"surplus": true`, if for 60 days **every single work** on the shelf would have had as many staying, good copies as the aim without them, in at least three countries.
+The operator with the highest rank among the holders MAY leave a shelf early, with 30 days' notice, marked `"surplus": true`, if for 60 days **every single work** on the shelf would have had as many staying, good copies as the aim without them, in as many countries as the aim.
 
 - While such a notice runs for a shelf, no other holder gives one. If two do so at the same time, the one with the lower rank takes it back.
 - If a work becomes short before the 30 days are over, the notice is taken back.
@@ -599,8 +610,8 @@ instead, inside the connection, an open node signs its role (`dial` or `listen`)
 - Whoever dials a certain node MUST end the connection if another one answers.
 - A message is a length, JSON and raw bytes.
 
-There is one difference from kernoid: there, a stranger learns nothing at all. A public library answers strangers. **OPEN:** whether
-the connection should look like ordinary HTTPS, so that it is harder to pick out and block.
+There is one difference from kernoid: there, a stranger learns nothing at all. A public library answers strangers. The connection
+SHOULD look like ordinary HTTPS from outside: on port 443 where that is possible, and with nothing in its open part, such as the server name, that says neforgeso. More disguise than that is left to Tor and its bridges.
 
 ### 8.4 Through a gateway
 
@@ -687,7 +698,7 @@ strangers would learn from the question who is looking for what. Whoever follows
 ## 9. The log
 
 The log is the one place with an order that is the same for everyone. It follows existing specifications: files as in C2SP
-`tlog-tiles`, witnesses as in `tlog-witness` and `tlog-cosignature`. A state of the log is valid with the signatures of three of five witnesses.
+`tlog-tiles`, witnesses as in `tlog-witness` and `tlog-cosignature`. A state of the log is valid with the signatures of five of seven witnesses. So two may fail, and for two contradicting states three would have to be dishonest.
 
 kernoid's own checkpoints (KPR 0013) do not serve here: they order events by hash and cannot show that a newer state only adds to an older one.
 
@@ -699,9 +710,10 @@ kernoid's own checkpoints (KPR 0013) do not serve here: they order events by has
 | `state` | a new state of such a list: its number and id |
 | `key` | a key of such a list is changed; valid also before it is entered (section 4.5) |
 | `removed` | an official operator marks a work as removed, with the reason |
+| `refused` | an official catalogue refuses a work because it shows the abuse of children or exposes private people; only the reason, neither title nor hash |
 | `protocol` | a new version of this document |
 
-No works, no readers, and no names of private persons. **OPEN:** operators who are private persons.
+No works, no readers, and no names of private persons; operators appear with their id only.
 
 ### 9.2 What has to be checked
 
@@ -711,8 +723,8 @@ log has grown and nothing in it was changed, not what it says. They sign at leas
 **By everyone who reads it:**
 
 - A state of an official list MUST NOT be taken unless a valid state of the log contains it. If the log contains two with the same number, that is a contradiction (section 4.4) and the fault of the log.
-- Nodes compare the states of the log they have seen: with every node they check, they ask for its newest one. Two that contradict each other are kept, shown and handed on. They carry the signature of at least one
-  witness who signed both.
+- Nodes compare the states of the log they have seen: with every node they check, they ask for its newest one. Two that contradict each other are kept, shown and handed on. They carry the signatures of at least three
+  witnesses who signed both.
 - Whoever runs the log can refuse an entry. The keeper of a list can then found it anew with another log, or without one, using `from`.
 
 ### 9.3 Without the log
@@ -724,14 +736,14 @@ need the log at all.
 
 A node in Portugal fails without notice. Its operator does not answer.
 
-1. A school in Chile supports the catalogue but does not keep this shelf. In its monthly round it asks the Portuguese node for four chunks, on all its roads. No answer, nor after an hour and after a day.
-   For the school, the pledge has failed: of six copies five stay. That is still the minimum, but below the aim.
+1. A school in Chile supports the catalogue but does not keep this shelf. In its monthly round it asks the Portuguese node for five chunks, on all its roads. No answer, nor after an hour and after a day.
+   For the school, the pledge has failed: of seven copies six stay. That is above the minimum, but below the aim.
 2. In the following days, others find the same, each for itself.
 3. After 14 days the node is still gone. The school asks it once more, checks the pledges for this shelf it had not checked yet, counts again and computes the ranks: it comes first.
 4. It adds up the sizes, sees that there is room, and fetches the shelf from two holders at once. It checks every hash. One work cannot be had anywhere; it goes into `missing`.
 5. It signs a new state of its holdings with the pledge.
-6. The others learn of it with `states`. Those who were waiting check it at once, count six again and stand down.
-7. If the Portuguese node comes back, there are seven. After 60 days, the holder with the highest rank may give 30 days' notice, and while it runs nobody else does.
+6. The others learn of it with `states`. Those who were waiting check it at once, count seven again and stand down.
+7. If the Portuguese node comes back, there are eight. After 60 days, the holder with the highest rank may give 30 days' notice, and while it runs nobody else does.
 
 Nobody had to be asked, and falkOSS had no part in it.
 
@@ -777,13 +789,13 @@ A flood still makes a node slow. Then the asker goes to another holder, chosen a
 | rubbish or illegal content pushed onto nodes | nothing can be pushed; a node fetches only what a catalogue it supports lists | a careless catalogue, and works aimed at a certain shelf |
 | works that cannot be fetched, or invented by the thousand | `missing`; the shelf goes on, or stops at the last good state; nobody gives it up | new works on it wait |
 | a thousand false nodes | only known operators count, each once | an operator list that lets the wrong ones in |
-| a node that only pretends to keep a work | everyone checks for themselves, every work once a year | it can fetch the chunks from others and is then not found out; what protects is whom a list takes in, and the sixth copy |
+| a node that only pretends to keep a work | everyone checks for themselves, every work once a year | it can fetch the chunks from others and is then not found out; what protects is whom a list takes in, and the copies above the minimum |
 | an operator who keeps a work but does not give it to readers | every third round of checks comes from a stranger | answering strangers with `busy` is only shown |
 | somebody named as sponsor against their will | valid only if they say so themselves | the entry in the catalogue, which the software does not show |
-| all copies in countries that ban the work at once | nodes in new countries first; the software shows the number | with three countries this can happen |
+| all copies in countries that ban the work at once | nodes in new countries first; the software shows the number | with only three countries this can happen, so the aim is five |
 | all copies with one company | `host`, a warning, and others first | wrong statements |
 | an old state shown as the newest | the time in the witnesses' signatures | lists without a log |
-| a keeper who shows different people different lists | the chain of states, log and witnesses | one dishonest witness is enough for a while, until states are compared |
+| a keeper who shows different people different lists | the chain of states, log and witnesses | three dishonest witnesses are enough for a while, until states are compared |
 | stolen key, or an old recovery key | a planned change with both keys beats all others; readers go back to the last valid state | whoever steals both can bring the list to a standstill |
 | lost log, or one that refuses entries | pledges and repairs do not need it; `from` | official lists stand still until then |
 | nodes cut off for a short time | 14 days before others copy | a shelf with few copies is copied at once |
@@ -819,12 +831,12 @@ exception is what security rests on: cryptographic primitives, TLS and Tor stay 
 ## 14. Open points
 
 - **OPEN:** whether it helps or harms an operator before the law that nobody picks the single works on a shelf. Needs legal advice.
-- **OPEN:** how somebody in danger can suggest a work without being named.
-- **OPEN:** how operators are checked, and who keeps operator lists besides falkOSS (4.8).
+- Somebody in danger suggests a work through a person of trust in a safe place, who becomes the sponsor. The protocol has no channel of its own for this, and promises no protection.
+- **OPEN:** who keeps operator lists besides falkOSS (4.8).
 - **OPEN:** whether witnesses use the hybrid keys as well. C2SP defines Ed25519 and ML-DSA-44 and recommends the latter for new ones.
 - **OPEN:** Arti's onion services, and whether they can ask callers for proof of work, and how large shelves behave in the Tor network (8.5).
-- **OPEN:** the numbers: notice, days before copying, interval of checks, countries, works per shelf, days of grace. The simulation assumed how often nodes fail; the pilot has to measure it.
-- **OPEN:** licence of the protocol library. MIT is the rule for libraries made to be built into other programs.
+- **OPEN:** whether the numbers hold: days before copying, interval of checks, works per shelf, days of grace. The simulation assumed how often nodes fail; the pilot has to measure it.
+- The library with the protocol is AGPL-3.0-or-later like the node (decided 2026-12-28). This document is CC BY 4.0, so anybody may write an implementation of their own under another licence.
 
 ## Sources
 

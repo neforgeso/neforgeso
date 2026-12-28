@@ -8,4 +8,4 @@ What changes from release to release, newest first. The format follows
 
 ### Added
 
-- A draft of the protocol between nodes (`docs/protocol.md`), version 0.5: Tor, direct ways through routers and private networks from the start, and the findings of two reviews and a simulation worked in. No software speaks it yet.
+- A draft of the protocol between nodes (`docs/protocol.md`), version 0.6: Tor, direct ways through routers and private networks from the start, and the findings of two reviews and a simulation worked in. No software speaks it yet.

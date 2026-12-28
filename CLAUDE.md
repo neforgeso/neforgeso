@@ -15,6 +15,11 @@ The rules every falkOSS project follows are in
 its `bin/check-project`. What this repository does differently goes into a section "Deviations from falkOSS practices"
 here, one point per rule with its reason.
 
+## Deviations from falkOSS practices
+
+- **Licence of libraries:** the library with the protocol is AGPL-3.0-or-later, not MIT, so that changes to it stay open (maintainer, 2026-12-28).
+  The protocol itself is described under CC BY 4.0, so others can write their own.
+
 ## Principles
 
 - **Everything included:** one edition, every feature free; no paid tiers, licence keys or unlocks.
