@@ -12,7 +12,7 @@ use kernoid_core::Sha256Hash;
 use kernoid_runtime::{
     bail, cli, commands,
     error::{Context, Result},
-    system, terminal,
+    system,
 };
 use neforgeso_service::{Added, Became, Book, Condition, Details, Library, NewKey, Report, Secrets, Works};
 
@@ -255,7 +255,7 @@ fn run(nefo: Nefo) -> Result<bool> {
         }
         Command::Key { command: Key::Change { emergency, last, catalogue } } => {
             let code = if io::stdin().is_terminal() {
-                terminal::read_hidden("Recovery code: ")?.to_string()
+                ask_for_code()?
             } else {
                 let mut code = String::new();
                 io::stdin().take(1000).read_to_string(&mut code).context("the recovery code cannot be read")?;
@@ -376,6 +376,23 @@ fn described(entry: &neforgeso_service::Entry) -> String {
         text += &format!(" [{}]", plain(&entry.lang.join(", ")));
     }
     text
+}
+
+/// Asks for the recovery code without showing what is typed.
+#[cfg(unix)]
+fn ask_for_code() -> Result<String> {
+    Ok(kernoid_runtime::terminal::read_hidden("Recovery code: ")?.to_string())
+}
+
+/// kernoid can hide what is typed on Unix only (a wish to kernoid), so this says that it is seen.
+#[cfg(not(unix))]
+fn ask_for_code() -> Result<String> {
+    use io::BufRead;
+
+    eprint!("Recovery code (what you type can be seen): ");
+    let mut code = String::new();
+    io::stdin().lock().take(1000).read_line(&mut code).context("the recovery code cannot be read")?;
+    Ok(code)
 }
 
 /// Text from a catalogue for the terminal: what could move the cursor, change colours or turn the direction is shown as
