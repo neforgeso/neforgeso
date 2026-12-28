@@ -5,8 +5,8 @@ nav_order: 2
 
 # The protocol between nodes
 
-**Draft 0.4, 2026-12-28.** A proposal, to be discussed. No software speaks it yet, and everything in it may change. Decided are
-pledges for whole shelves, silent nodes, and, from the first version on, Tor, direct ways through routers and private networks. Two independent reviews on paper attacked earlier drafts; what they found is worked in
+**Draft 0.5, 2026-12-28.** A proposal, to be discussed. No software speaks it yet, and everything in it may change. Decided are
+pledges for whole shelves, silent nodes, and, from the first version on, Tor, direct ways through routers and private networks. Two independent reviews on paper attacked earlier drafts, and a small simulation played section 6 with a hundred nodes; what they found is worked in
 here. What is not settled is marked **OPEN**. The principles come from the
 [whitepaper](https://github.com/neforgeso/whitepaper), sections 3 and 4.
 
@@ -254,7 +254,7 @@ A change of key is valid **without the log**. It is entered there as soon as pos
 | `stage` | of a text: `machine`, `corrected`, `checked` |
 | `of` | of a scan: the work whose text it belongs to |
 | `size` | the bytes of the manifest and all files together, so that a node knows beforehand whether there is room; a work of another size is treated as `missing` |
-| `class` | `text`: up to 64 MiB, five copies; `large`: everything else, three copies |
+| `class` | `text`: up to 64 MiB, at least five copies; `large`: everything else, at least three (section 6.1) |
 | `changed` | the number of the state in which the entry was added, or in which its `class` last changed. Nothing else raises it |
 | `sponsor` | the id of the operator who brought the work in; valid only if that operator says so too (see below) |
 | `rights` | per country (ISO 3166-1, or `*`): `public-domain`, `licence` with its SPDX name, `consent` – these three are cleared – or `unknown`. `since` is the number of the state since which it has been cleared without a break |
@@ -314,7 +314,7 @@ novel next to a banned pamphlet. The state of a catalogue says how many bits it 
 ```
 
 Only if both say so, the catalogue and the sponsor, is somebody a sponsor. The software MUST NOT show or count a sponsor whom only the catalogue names; otherwise a catalogue could pin a banned book on anyone. The
-entry counts as a pledge for this one work. The sponsor MAY take it back, without notice, once the work has its full number of other copies.
+entry counts as a pledge for this one work. The sponsor MAY take it back, without notice, once the work has as many other copies as the aim.
 
 ### 4.7 A catalogue that continues another
 
@@ -465,11 +465,16 @@ private network does not count.
 - **Copies there:** all of these.
 - **Copies that stay:** without those under notice.
 
-**A work is short** if fewer copies stay than it needs: five, or three for the class `large`, in at least three countries (**OPEN:** the number of
+**How many.** The **minimum** is five copies, or three for the class `large`. The **aim** for texts is one more, six: until a loss is noticed and made good, weeks go by, and the sixth copy bridges them. In the simulation, with the other rules the same,
+texts were below the minimum for 0.02 % of the time with it, and for 1.4 % without. For `large` the aim is three as well (**OPEN:** whether one more is worth the space).
+
+**A work is short** if fewer copies stay than the aim, or if they are in fewer than three countries (**OPEN:** the number of
 countries). It is counted by work, never by shelf, because a shelf may be kept five times and one book in it only twice.
 
 - **A work nobody can deliver is not short but lost.** The software shows it. It sets off no copying, since a further empty place on a shelf helps nobody.
 - **New works** and works that changed their class are given 14 days, so that the holders of the shelf can follow.
+- **Three countries are few.** If all copies are in countries that ban a work at the same time, it is gone at once, and no repair helps. The software shows for each work in how many countries it is, and nodes in new countries go first
+  (section 6.4).
 - If three or more copies are with the same `host`, the software warns: one company could then switch them off together.
 
 Two nodes that follow different lists may count differently; this is intended.
@@ -483,7 +488,9 @@ Two nodes that follow different lists may count differently; this is intended.
 - **Every third round as a stranger:** through Tor, without naming itself. The asked node proves its key all the same, so the answer can be held against it. Whoever answers a known node but says `unknown` to a stranger has failed. `busy` to a stranger is
   shown to the operator of the checking node, but is no failure, since a flood can be the reason.
 - **Every work once a year:** whoever keeps the same shelf also goes through all its works in turn with `prove`, for a shelf of 250 about 21 a month. The sample alone would find a single missing book only after five years on average.
-- **Hints.** Whoever finds a fault adds it to the state of its holdings: `"doubts": [{"node": "sha256:…", "work": "sha256:…"}]`, at most 100, each for 60 days. Nobody has to believe it; others only check there first.
+- **Hints.** Whoever finds a fault adds it to the state of its holdings: `"doubts": [{"node": "sha256:…", "work": "sha256:…"}]`, at most 100, each for 60 days. Nobody has to believe it; others only check there first,
+  **as a stranger**. Otherwise someone who refuses a book only to strangers would pass every time.
+- **The node that is meant** reads the hints about itself, looks at the work, and replaces it within a day if it is damaged. Otherwise one damaged book makes others copy the whole shelf.
 - Sponsored works are checked only while they are short of other copies.
 
 **What counts as a failure:**
@@ -502,7 +509,9 @@ Each node also reads its own copies again in turn, and replaces damaged chunks f
 
 If works on a shelf are short, a node may take the shelf on if it supports the catalogue and there is room for the sum of the `size` of all works on it.
 
-- **Before it begins, it MUST check all pledges for this shelf that it has not checked yet,** and count again.
+- **Before it begins, it MUST check all pledges for this shelf again that it has not checked yet, or that have failed for it, as a whole or for single works.** Then it counts once more. Most outages are over by then, and without this
+  step they caused most of the copying in the simulation.
+- **It takes the shelf on only if that helps:** if at least one work is short that it would really keep, so not one it excludes, and if it adds a copy where the number is short, or a new country where only the countries are.
 - **Notice** given: such copies do not stay, so the replacement is sought at once, while they are still there.
 - **Failed checks:** others begin to copy only after 14 days, or at once if fewer than three copies are left that are **good** (two for `large`). Most
   outages end by themselves, and a state that cuts nodes off for a day should not fill the disks of all others.
@@ -520,7 +529,7 @@ The lowest goes first; each further place waits six hours longer, or one hour if
 
 ### 6.5 Too many copies
 
-The operator with the highest rank among the holders MAY leave a shelf early, with 30 days' notice, marked `"surplus": true`, if for 60 days **every single work** on the shelf would have had its full number of staying, good copies without them.
+The operator with the highest rank among the holders MAY leave a shelf early, with 30 days' notice, marked `"surplus": true`, if for 60 days **every single work** on the shelf would have had as many staying, good copies as the aim without them, in at least three countries.
 
 - While such a notice runs for a shelf, no other holder gives one. If two do so at the same time, the one with the lower rank takes it back.
 - If a work becomes short before the 30 days are over, the notice is taken back.
@@ -716,13 +725,13 @@ need the log at all.
 A node in Portugal fails without notice. Its operator does not answer.
 
 1. A school in Chile supports the catalogue but does not keep this shelf. In its monthly round it asks the Portuguese node for four chunks, on all its roads. No answer, nor after an hour and after a day.
-   For the school, the pledge has failed: four copies stay, and 250 works are short.
+   For the school, the pledge has failed: of six copies five stay. That is still the minimum, but below the aim.
 2. In the following days, others find the same, each for itself.
-3. After 14 days the node is still gone. The school checks the pledges for this shelf it had not checked yet, counts again and computes the ranks: it comes first.
+3. After 14 days the node is still gone. The school asks it once more, checks the pledges for this shelf it had not checked yet, counts again and computes the ranks: it comes first.
 4. It adds up the sizes, sees that there is room, and fetches the shelf from two holders at once. It checks every hash. One work cannot be had anywhere; it goes into `missing`.
 5. It signs a new state of its holdings with the pledge.
-6. The others learn of it with `states`. Those who were waiting check it at once, count five again and stand down.
-7. If the Portuguese node comes back, there are six. After 60 days, the holder with the highest rank may give 30 days' notice, and while it runs nobody else does.
+6. The others learn of it with `states`. Those who were waiting check it at once, count six again and stand down.
+7. If the Portuguese node comes back, there are seven. After 60 days, the holder with the highest rank may give 30 days' notice, and while it runs nobody else does.
 
 Nobody had to be asked, and falkOSS had no part in it.
 
@@ -768,9 +777,10 @@ A flood still makes a node slow. Then the asker goes to another holder, chosen a
 | rubbish or illegal content pushed onto nodes | nothing can be pushed; a node fetches only what a catalogue it supports lists | a careless catalogue, and works aimed at a certain shelf |
 | works that cannot be fetched, or invented by the thousand | `missing`; the shelf goes on, or stops at the last good state; nobody gives it up | new works on it wait |
 | a thousand false nodes | only known operators count, each once | an operator list that lets the wrong ones in |
-| a node that only pretends to keep a work | everyone checks for themselves, every work once a year | it can fetch the chunks from others |
+| a node that only pretends to keep a work | everyone checks for themselves, every work once a year | it can fetch the chunks from others and is then not found out; what protects is whom a list takes in, and the sixth copy |
 | an operator who keeps a work but does not give it to readers | every third round of checks comes from a stranger | answering strangers with `busy` is only shown |
 | somebody named as sponsor against their will | valid only if they say so themselves | the entry in the catalogue, which the software does not show |
+| all copies in countries that ban the work at once | nodes in new countries first; the software shows the number | with three countries this can happen |
 | all copies with one company | `host`, a warning, and others first | wrong statements |
 | an old state shown as the newest | the time in the witnesses' signatures | lists without a log |
 | a keeper who shows different people different lists | the chain of states, log and witnesses | one dishonest witness is enough for a while, until states are compared |
@@ -813,7 +823,7 @@ exception is what security rests on: cryptographic primitives, TLS and Tor stay 
 - **OPEN:** how operators are checked, and who keeps operator lists besides falkOSS (4.8).
 - **OPEN:** whether witnesses use the hybrid keys as well. C2SP defines Ed25519 and ML-DSA-44 and recommends the latter for new ones.
 - **OPEN:** Arti's onion services, and whether they can ask callers for proof of work, and how large shelves behave in the Tor network (8.5).
-- **OPEN:** the numbers: notice, days before copying, interval of checks, countries, works per shelf, days of grace. How they work together with many nodes that fail, leave and cheat is better found out with a simulation than on paper.
+- **OPEN:** the numbers: notice, days before copying, interval of checks, countries, works per shelf, days of grace. The simulation assumed how often nodes fail; the pilot has to measure it.
 - **OPEN:** licence of the protocol library. MIT is the rule for libraries made to be built into other programs.
 
 ## Sources
