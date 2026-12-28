@@ -1,0 +1,833 @@
+---
+title: The protocol between nodes
+nav_order: 2
+---
+
+# The protocol between nodes
+
+**Draft 0.4, 2026-12-28.** A proposal, to be discussed. No software speaks it yet, and everything in it may change. Decided are
+pledges for whole shelves, silent nodes, and, from the first version on, Tor, direct ways through routers and private networks. Two independent reviews on paper attacked earlier drafts; what they found is worked in
+here. What is not settled is marked **OPEN**. The principles come from the
+[whitepaper](https://github.com/neforgeso/whitepaper), sections 3 and 4.
+
+The key words MUST, MUST NOT, SHOULD and MAY are to be interpreted as described in BCP 14 (RFC 2119, RFC 8174) when, and only
+when, they appear in all capitals.
+
+## 1. In short
+
+Nodes exchange three things:
+
+- **Bytes under their hash:** works, their files, and the parts of lists. They never change, and whoever receives them can check
+  them alone.
+- **States:** small signed statements that say what a list looks like now.
+- **The log:** a public list to which entries can only be added, for the few things that need an order.
+
+There are six messages that ask – `hello`, `states`, `changes`, `get`, `prove`, `log` – and three for finding a way, `register`, `connect` and `direct`.
+No message puts a work on somebody else's node, none deletes anything there, and none searches for a title.
+
+| Term | Meaning |
+|---|---|
+| **Work** | a package of files that never changes, named by the hash of its manifest |
+| **List** | entries kept by the holder of a key: a catalogue, the holdings of a node, the nodes of an operator, or known operators |
+| **State** | what a list contains at one point, signed |
+| **Shelf** | a mixed part of a catalogue, chosen by hash and not by content |
+| **Pledge** | an entry in a node's holdings: "I keep this shelf" |
+| **Operator** | the person or institution behind one or more nodes, with a key of its own |
+| **Open node** | publishes its pledges and answers others; its copies count |
+| **Silent node** | publishes nothing and accepts no connections; its copies do not count |
+| **Road** | a way messages travel: Tor, HTTPS, peer-to-peer (directly, through a router, through a gateway or in a private network), a folder |
+
+## 2. Basics
+
+- **Text** is JSON in its canonical form (RFC 8785), so that the same content always has the same bytes.
+- **Hashes** are SHA-256, written `sha256:` and 64 lowercase hex digits.
+- **Keys** are kernoid's hybrid keys: Ed25519 and ML-DSA-65 together, and both signatures MUST hold. A key's id is the hash of its
+  bytes. A key takes 1,984 bytes, a signature 3,373.
+- **Signed objects** are signed events of kernoid (KPR 0013) under the domain `neforgeso`. The members `type`, `kind`, `time`, `seq` and
+  `prev` belong to the event; everything named in this document stands beside them. A signed object is named by the id of its event
+  and fetched under that id.
+- **One key, one list.** As events, a list's key signs nothing but that list's founding record, states and changes of key. A node's holdings are signed with the node's own
+  key.
+- **The id of a node** is the id of its list of holdings (section 4.1), the id of an operator that of its list of nodes. Both stay the same when a key changes.
+- **Hashes over several values** are taken over the canonical JSON of an array that begins with a label, for example `["neforgeso shelf v0", "sha256:…", "text", "0110100111"]`. So
+  there is only one way to put the values together.
+- **Answers and connections** are signed directly, each with a label of its own (`neforgeso answer v0`, `neforgeso connection v0`, `neforgeso key v0`), never as
+  events.
+- **Clocks.** Times are UTC. A node MUST refuse a state dated more than one day ahead of its own clock. Apart from that, order comes
+  from numbers, not from times.
+- **Unknown members** of a signed object MUST be kept as they are, because the signature covers them, and MUST NOT change what a
+  reader does.
+
+A catalogue entry takes about 400 bytes, a hybrid signature 4,500 as text. That is why whole lists are signed, never single entries.
+
+## 3. Works
+
+### 3.1 The manifest
+
+```json
+{
+  "type": "neforgeso_work",
+  "v": 0,
+  "files": [
+    {
+      "path": "faust.epub",
+      "media": "application/epub+zip",
+      "size": 190000,
+      "sha256": "sha256:…",
+      "tree": "sha256:…"
+    }
+  ],
+  "previous": "sha256:…"
+}
+```
+
+- The **name of the work** is the hash of the manifest's bytes.
+- `sha256` is the hash of the whole file; under it `kernoid-blob` stores it.
+- `tree` is the root of a Merkle tree as in RFC 9162 over the file in chunks of 256 KiB; the last one may be shorter. It allows a
+  single chunk to be checked without the rest.
+- `previous`, if there is one, names the work this one corrects. The older one stays.
+- A node MUST check size and both hashes of every file. It stops fetching when a file is longer than announced. A work that fails is treated
+  like one that cannot be found (section 4.6, `missing`).
+- Before it hands on a chunk or uses it for `prove`, a node MUST check it against `tree`. So damage is noticed when it is read.
+- A manifest carries no title and no author. Those are in the catalogues, where they can be corrected.
+
+### 3.2 Paths
+
+A path is relative, uses `/`, and is in Unicode NFC. It MUST NOT contain `..`, an empty part, a backslash or control characters,
+nor start with `/`. Two paths that differ only in upper and lower case are refused, because some file systems cannot tell them
+apart.
+
+## 4. Lists and states
+
+There are four kinds of lists: `catalogue`, `holdings`, `operator` and `operators`. They are built alike.
+
+### 4.1 The founding record
+
+A list begins with a signed object of the kind `neforgeso_list`:
+
+```json
+{
+  "kind": "neforgeso_list",
+  "v": 0,
+  "list_kind": "catalogue",
+  "name": "Example Library",
+  "key": "…1,984 bytes, base64url…",
+  "recovery": "sha256:…",
+  "log": "log.example.org",
+  "from": {"list": "sha256:…", "state": "sha256:…"}
+}
+```
+
+- Its id is the **list's id**. It stays the same when the key changes.
+- `key` is the **whole key**, not only its id. So whoever has the founding record can check everything that follows, also from a stick.
+- `recovery` is the id of a second key, kept offline (section 4.5).
+- `log`, if present, makes the list an **official** one: its states are entered in this log (section 9).
+- `from`, if present, says that this catalogue continues another one from a certain state (section 4.7).
+
+### 4.2 Parts
+
+Each entry has a sort key, a hash:
+
+| List | Sort key of an entry |
+|---|---|
+| `catalogue` | the name of the work |
+| `holdings`, a pledge | the hash of `["neforgeso shelf v0", catalogue, class, shelf]` |
+| `holdings`, a sponsored work | the hash of `["neforgeso sponsor v0", catalogue, work]` |
+| `operator` | the id of the node |
+| `operators` | the id of the operator |
+
+The entries are ordered by it and divided into 1, 2, 4, 8 … parts by its first bits; the state says how many. A part is a JSON array of entries and SHOULD stay
+below 1 MiB. The **index** is the JSON array of the hashes of all parts. Parts and index are bytes under their hash, fetched with `get`.
+
+### 4.3 The state
+
+A signed object of the kind `neforgeso_state`:
+
+```json
+{
+  "kind": "neforgeso_state",
+  "v": 0,
+  "list": "sha256:…",
+  "number": 342,
+  "previous": "sha256:…",
+  "earlier": "sha256:…",
+  "keys": "sha256:…",
+  "count": 1000,
+  "parts": 1,
+  "index": "sha256:…"
+}
+```
+
+- `previous` is the id of the state before, and `number` MUST be exactly one higher. The first state has number 1 and names the founding record.
+- `earlier` is the id of the last state before this one whose number is divisible by 100, if there is one – here number 300. With it, a reader who was away for long gets back in a few steps.
+- `keys`, if present, is the id of the newest change of key.
+- **Following.** A reader takes a state only if `earlier` and `previous` lead back to the last state it took. For that, it fetches the states between with `get`; each takes about 5 KB.
+- **Refusing.** Some states break a rule (section 4.6). A reader compares a new state only with the last one it **took**, not with those it skipped or refused. It stays where it is and
+  tries the next newer one. The keeper repairs the fault in a later state, for example by putting a missing entry back.
+- **How often.** A reader takes at most one state a day of a list of holdings, and 24 a day of any other. If there are more, it takes the newest and skips the rest.
+- **How long.** Of catalogues and lists of operators every node keeps all states it took; of holdings those of the last year. Parts and indexes of old states MAY be dropped.
+- Everybody who follows a list MAY hand on its states and parts. It does not matter who brings them.
+
+**How old is it?** Somebody may keep showing an old state. For an official list, a reader looks at the newest state of the log it can get: the signatures of the witnesses carry a time. If that is more than
+seven days old, the software warns. For other lists it shows the age of the state and asks a second node of another operator. On a stick there is a note instead of a warning; old is normal there.
+
+### 4.4 Contradictions
+
+Two different states that name the same `previous`, or two branches of which neither leads to the other, are a **contradiction**. It
+comes from a restored backup, a thief, or a keeper who shows different people different things. Whoever sees one keeps both branches, and the index of the last state they share, and hands them
+on.
+
+- **New entries** from either branch are not taken until the contradiction is resolved.
+- **What both branches contain** stays valid. A pledge that stands in both goes on counting as long as the checks succeed (section 6). So nobody can
+  switch a node or a catalogue off by a second signature.
+- **The keeper resolves it** with a state that carries `"resumes": ["sha256:…", "sha256:…"]`, naming the ends of all known branches, with a number one
+  higher than the highest. For this state, `previous` is the one it goes on from. This works for every list, with or without a log.
+- A keeper whose key was stolen changes the key first (section 4.5).
+
+**Going back.** After `resumes`, a reader goes back to the last state all branches share; after a change of key, to the state named in `last`. From there the following holds:
+
+- The rules of refusal compare the new state with this point only, whatever the reader had taken since.
+- Entries taken over from another branch are new entries: their `changed` is the number of the state that brings them in.
+- A pledge whose `up_to` names a state that is void now counts as if it named the last valid one before it.
+
+So nobody who once took a thief's state is shut out for good, and the pledges stay.
+
+The software shows contradictions of catalogues to their readers. How often one happens says something about its keeper.
+
+### 4.5 Changing keys
+
+A signed object of the kind `neforgeso_key`:
+
+```json
+{
+  "kind": "neforgeso_key",
+  "v": 0,
+  "list": "sha256:…",
+  "after": "sha256:…",
+  "key": "…1,984 bytes, base64url…",
+  "recovery": "sha256:…",
+  "last": "sha256:…",
+  "signer": "…1,984 bytes, base64url…",
+  "current": "…3,373 bytes, base64url…"
+}
+```
+
+- It is signed with the **recovery key**, which stands in `signer`; its id MUST be the one named before. The current key alone cannot change anything.
+- `current` is a signature of the current key over the same statement without this member, with the label `neforgeso key v0`. With it the change is a **planned** one, without it an
+  **emergency**.
+- `after` is the change before it, or the founding record. `last` is the last state that counts with the old key. States of the old key after it are void.
+- A new `recovery` key is named each time.
+
+**If several changes follow the same `after`:**
+
+1. A planned one beats every emergency, whenever either was made. So an old recovery key found years later can do nothing, and whoever steals only one of the two keys is beaten by the keeper, who has both.
+2. Two planned ones, or two emergencies without a planned one, are a contradiction: the list stands still as in 4.4, and what stood before stays valid.
+
+Whoever still has both keys SHOULD therefore always make a planned change. Whoever loses the recovery key, or has both stolen, begins a new list. For a catalogue, `from` leads over to it.
+
+A change of key is valid **without the log**. It is entered there as soon as possible, but whoever runs the log cannot prevent it.
+
+### 4.6 Catalogues, shelves and holdings
+
+**An entry of a catalogue:**
+
+```json
+{
+  "work": "sha256:…",
+  "title": "Faust. Der Tragödie erster Teil",
+  "by": ["Johann Wolfgang von Goethe"],
+  "lang": ["de"],
+  "made": "1808",
+  "kind": "text",
+  "stage": "corrected",
+  "size": 190512,
+  "class": "text",
+  "changed": 41,
+  "sponsor": "sha256:…",
+  "rights": [{"in": "*", "status": "public-domain", "since": 41}]
+}
+```
+
+| Member | Values |
+|---|---|
+| `kind` | `text`, `scan`; later `sound`, `image`, `film` |
+| `stage` | of a text: `machine`, `corrected`, `checked` |
+| `of` | of a scan: the work whose text it belongs to |
+| `size` | the bytes of the manifest and all files together, so that a node knows beforehand whether there is room; a work of another size is treated as `missing` |
+| `class` | `text`: up to 64 MiB, five copies; `large`: everything else, three copies |
+| `changed` | the number of the state in which the entry was added, or in which its `class` last changed. Nothing else raises it |
+| `sponsor` | the id of the operator who brought the work in; valid only if that operator says so too (see below) |
+| `rights` | per country (ISO 3166-1, or `*`): `public-domain`, `licence` with its SPDX name, `consent` – these three are cleared – or `unknown`. `since` is the number of the state since which it has been cleared without a break |
+| `removed` | the day and the reason, if the catalogue no longer recommends the work |
+
+- A reader MUST refuse a state in which an entry was added or its `class` changed, or a right became cleared, and `changed` or `since` does not name a state after the last one the reader took. So nobody can enter
+  a new work as if it had long been there. All other corrections are free and touch no pledge.
+- **An entry never disappears.** A state that lacks an entry the last one had is refused. `removed` marks an entry; it asks nobody to delete anything. The work stays on
+  its shelf and stays covered by pledges until an operator excludes it. Official operators exclude works for which the consent of the author has ended.
+- `rights` states what the catalogue has recorded. The protocol does not act on it, and a node MAY.
+
+**A shelf** is the part of a catalogue whose works have the same class and begin with the same bits of their hash. A cookery book stands next to a
+novel next to a banned pamphlet. The state of a catalogue says how many bits it uses: `"shelves": {"text": 10, "large": 4}`.
+
+- **At least 250 works per shelf** on average. A node MUST refuse a state that uses more bits than that allows. A catalogue with fewer than 500 works of a
+  class has one shelf for it.
+- **A class with few works cannot hide any of them.** If a catalogue has three large works, a pledge for them names three works. The software says so before such a pledge is made.
+- If a catalogue grows and uses one more bit, each shelf splits into two. A pledge for the old one then covers both.
+- **Shelves are random only if whoever lists works is honest.** With about 1,000 attempts, a manifest can be made that lands on a chosen one of 1,024 shelves.
+  The limit of the class keeps the damage small, and an operator can exclude the work.
+
+**A pledge:**
+
+```json
+{
+  "catalogue": "sha256:…",
+  "class": "text",
+  "shelf": "0110100111",
+  "up_to": {"number": 41, "state": "sha256:…"},
+  "since": "2027-02-01",
+  "rights_in": "PT",
+  "missing": ["sha256:…"],
+  "except": ["sha256:…"]
+}
+```
+
+- **What it covers:** the works on the shelf whose `changed` is not higher than the number in `up_to`, except those in `missing` and `except`. Since entries never disappear, this can always be told from
+  the newest state of the catalogue.
+- `up_to` may stay behind the catalogue, for example because the disk is full. That is normal and breaks nothing: the pledge holds for the older works, and the newer ones look for another keeper.
+- `missing` is written **by the software**: works the node could not get from any holder, or whose bytes were wrong. It tries them again. So one bad entry does not hold up
+  a shelf, and everyone sees what is lacking.
+- **More than 1,000 works in `missing`** mean that something is wrong with the catalogue. Then the node stops at the last state with which this was not so and tells its operator. **It never gives up a shelf by itself**;
+  otherwise invented entries could be used to clear a shelf everywhere.
+- `except` is written **by the operator**: works they do not want to keep, or may not. It is public, because others have to replace the copy. Whoever does not want
+  to show it gives up the shelf.
+- `rights_in` limits the pledge to works whose rights the catalogue records as cleared in that country, with a `since` not higher than `up_to`. Whoever uses it trusts the catalogue in this.
+- If a work changes its class, it moves to another shelf. A node keeps it until enough copies are pledged there.
+- The state of the holdings carries `"notice_days": 180`, valid for all pledges (**OPEN:** the length), and `"supports"`: the catalogues from
+  which the node takes on shelves.
+- **Giving notice** adds `"until": "2027-08-01"`, at least the days of notice ahead. Until then the pledge holds. `"at_least_until"` promises a fixed term.
+- An entry that disappears without notice is a broken pledge. Its copies stop counting at once.
+
+**The sponsor** keeps the works they bring in, wherever these stand, and says so in the holdings of one of their nodes:
+
+```json
+{"catalogue": "sha256:…", "sponsors": "sha256:…", "since": "2027-02-01"}
+```
+
+Only if both say so, the catalogue and the sponsor, is somebody a sponsor. The software MUST NOT show or count a sponsor whom only the catalogue names; otherwise a catalogue could pin a banned book on anyone. The
+entry counts as a pledge for this one work. The sponsor MAY take it back, without notice, once the work has its full number of other copies.
+
+### 4.7 A catalogue that continues another
+
+If a group parts ways with a catalogue, or its keys are lost, a new one names the old in `from`. Pledges for the old catalogue then count for the new one
+too, for all works that stood in the named state. So nobody has to fetch anything twice, and no work loses its copies in a split.
+
+### 4.8 Operators
+
+An operator has a list of its own, of the kind `operator`, with its nodes:
+
+```json
+{"node": "sha256:…", "country": "PT", "host": "home", "roads": [{"tor": "….onion:4040"}, {"https": "https://books.example.org"}, {"peer": "books.example.org:4040"}, {"via": "sha256:…"}]}
+```
+
+- `country` is where the node stands, `host` the company whose machine or data centre it is in, or `home`. Both are the operator's own word: they help against carelessness, not against lies.
+- The founding record of the node's holdings names the operator in turn, as `"operator"`. A node belongs to an operator only if **both** say so.
+
+Nobody can prove by technical means who an operator is. So lists of the kind `operators` say whom somebody **knows**:
+
+```json
+{"operator": "sha256:…", "name": "Example Library", "country": "PT"}
+```
+
+- Operators are counted by their id, never by their name. The same operator on two lists counts once.
+- An operator chooses which of these lists to follow, and puts them in order. If they disagree about a country, the first one holds.
+- falkOSS keeps one; others can keep their own. **OPEN:** how an operator is checked before being listed.
+- What remains: one person can appear with two keys if the keeper of a list does not notice, and whoever follows a careless list counts what it lets in.
+
+## 5. The messages
+
+A request has a kind and a number; the answer carries the same number. Answers to `get` are followed by raw bytes.
+
+### 5.1 `hello`
+
+```json
+{"hello": {"versions": [0], "node": "sha256:…"}}
+```
+
+An open node names itself and proves it (section 8.3); if its key is not known yet, the answer encloses its founding record and changes of key. **A silent node names only the versions.** An open node does the same when it checks as a stranger (section 6.2). Both use the highest version they share; if
+there is none, the connection ends.
+
+### 5.2 `states`
+
+"What is new?" The asker names the lists it wants and the number it has of each. The answer brings the newest state, and the founding record and changes of key if the asker has none
+of the list yet.
+
+```json
+{"states": {"have": {"sha256:…": 41, "sha256:…": 0}, "wait": 25}}
+```
+
+- With `wait`, the answer may take up to that many seconds if there is nothing new, at most 25.
+- If not everything fits, the answer says `"more": true`, and the asker asks again with the new numbers. Whoever follows more lists than fit into one request sends several.
+- An open node MAY enclose the newest state of its own holdings. That is the only thing one node tells another unasked. The other checks
+  the signature and MAY ignore it.
+
+### 5.3 `changes`
+
+"What changed in this list since number 41?" The answer holds the added and changed entries, and for holdings the sort keys of those that are gone.
+
+```json
+{"changes": {"list": "sha256:…", "since": 41}}
+```
+
+The asker applies them, builds the parts – as many as the state says – and the index again and compares the hash with the state. If it does not match, it discards the
+answer and fetches the parts. So the answer needs no trust. A node that no longer has the old state answers `unknown`.
+
+### 5.4 `get`
+
+"Give me these bytes": manifests, files, parts, indexes – and signed objects under their id.
+
+```json
+{"get": {"hash": "sha256:…", "from": 0, "length": 1048576}}
+```
+
+- An interrupted transfer goes on where it stopped.
+- With `"chunk": 17` instead of a range, and the hash of a file, the answer is that chunk with its path in the Merkle tree. It can be checked at
+  once, also by someone who has nothing but the manifest.
+- The asker stores nothing under a hash before the hash has been checked.
+- A node answers for a work only if one of its pledges covers it, otherwise `unknown`, also when it has the work. The same holds for `prove`.
+  Otherwise a stranger could find out by asking what the holdings do not say.
+- **What a pledge covers is given to everyone alike**, known or not. Whoever refuses it to strangers does not keep it for the readers, and the checks look for that.
+
+### 5.5 `prove`
+
+"Do you still have this file?", asked by someone who has it too. It is answered only for nodes of operators on a list the asked node follows. The asker chooses chunks at random and a fresh random value.
+
+```json
+{"prove": {"file": "sha256:…", "chunks": [3, 981, 4410], "nonce": "…32 bytes…"}}
+```
+
+The answer is the SHA-256 of the canonical JSON of `["neforgeso prove v0", nonce, id of the asked node, file, chunks]`, directly followed by the bytes of the chunks in the order named. The asker computes the
+same and compares. No work travels.
+
+- Because chunks and nonce are new each time, an answer cannot be prepared or repeated.
+- If a tenth of a file is missing, 64 random chunks find it in 99.9 % of the cases; if one hundredth is missing, in 47 %. This is about one
+  file; section 6.2 makes sure that all works have their turn.
+- **What it does not show:** where the copy is. A node could fetch the chunks from another one. That is why only known operators count.
+
+### 5.6 `log`
+
+A file of the log (section 9), named by its path as C2SP `tlog-tiles` defines it.
+
+```json
+{"log": {"origin": "log.example.org", "path": "checkpoint"}}
+```
+
+Every node keeps the log of the lists it follows and hands it on. So it can be read on every road, also without the one who runs it.
+
+### 5.7 `register`, `connect` and `direct`
+
+For gateways and direct ways, sections 8.4 and 8.6.
+
+### 5.8 Signed answers
+
+With `"signed": true` in a request, the answer – also an error – carries the node's signature over the hash of the request and the hash of the answer. On HTTPS, a node that checks
+another MUST ask for it, because there the certificate only shows who answers for a domain. Unsigned answers to a check count as no answer.
+
+### 5.9 Errors
+
+| Error | Meaning |
+|---|---|
+| `unknown` | this node does not have it, or does not say why it does not give it |
+| `busy` | later; with the seconds to wait |
+| `too_large` | more than the limits allow |
+| `invalid` | the request cannot be read |
+
+There is no error that says "forbidden here". An operator who blocks a work without a word answers `unknown`; then this work no longer counts for them, and others see that it is lacking. Whoever says it openly uses `except`.
+
+## 6. Keeping the copies
+
+This section describes what each open node does by itself. Copies are counted by work and taken on by shelf. Nobody assigns anything.
+
+### 6.1 Counting
+
+For each node, a pledge is in one of three states:
+
+| State | When |
+|---|---|
+| **good** | the last check by this node succeeded |
+| **unchecked** | this node has not checked it yet |
+| **failed** | three attempts failed (section 6.2), or for 45 days none succeeded |
+
+**Unchecked is not lost.** Otherwise every new node, and every new pledge, would set off a wave of needless copies.
+
+For each work, a node counts two numbers. A copy counts if it is with an operator on a list the node follows, and if a pledge covers it that has not failed. Several nodes of one operator count once. A node that can be reached only in a
+private network does not count.
+
+- **Copies there:** all of these.
+- **Copies that stay:** without those under notice.
+
+**A work is short** if fewer copies stay than it needs: five, or three for the class `large`, in at least three countries (**OPEN:** the number of
+countries). It is counted by work, never by shelf, because a shelf may be kept five times and one book in it only twice.
+
+- **A work nobody can deliver is not short but lost.** The software shows it. It sets off no copying, since a further empty place on a shelf helps nobody.
+- **New works** and works that changed their class are given 14 days, so that the holders of the shelf can follow.
+- If three or more copies are with the same `host`, the software warns: one company could then switch them off together.
+
+Two nodes that follow different lists may count differently; this is intended.
+
+### 6.2 Checking
+
+**Every open node checks every pledge for the catalogues it supports, also for shelves it does not keep.** Otherwise those who could help would never learn of a loss.
+
+- **A sample, about once a month,** at random times: four works on the shelf, chosen at random, one random chunk each with `get`. The node fetches the
+  manifests for this, but not the works.
+- **Every third round as a stranger:** through Tor, without naming itself. The asked node proves its key all the same, so the answer can be held against it. Whoever answers a known node but says `unknown` to a stranger has failed. `busy` to a stranger is
+  shown to the operator of the checking node, but is no failure, since a flood can be the reason.
+- **Every work once a year:** whoever keeps the same shelf also goes through all its works in turn with `prove`, for a shelf of 250 about 21 a month. The sample alone would find a single missing book only after five years on average.
+- **Hints.** Whoever finds a fault adds it to the state of its holdings: `"doubts": [{"node": "sha256:…", "work": "sha256:…"}]`, at most 100, each for 60 days. Nobody has to believe it; others only check there first.
+- Sponsored works are checked only while they are short of other copies.
+
+**What counts as a failure:**
+
+- A node that does not answer is tried again on its other roads. `busy` is neither success nor failure. A direct way that fails (section 8.6) or one gateway that does not answer is not a failed check.
+- A failed check is repeated after an hour and after a day, **with the same works and the same chunks**.
+- If the node answers but lacks a work, the copy of **this work** has failed. If three different works have failed, or the node does not answer at all, the whole pledge has.
+- One successful round after that, with the failed works in it, makes it good again.
+
+One hundred operators who each check 1,024 shelves with five holders move at most 5 GB a month each. **OPEN:** above that, each node checks only a share of the shelves, chosen anew each month; the others stay
+unchecked for it, which does no harm.
+
+Each node also reads its own copies again in turn, and replaces damaged chunks from other holders.
+
+### 6.3 Taking on
+
+If works on a shelf are short, a node may take the shelf on if it supports the catalogue and there is room for the sum of the `size` of all works on it.
+
+- **Before it begins, it MUST check all pledges for this shelf that it has not checked yet,** and count again.
+- **Notice** given: such copies do not stay, so the replacement is sought at once, while they are still there.
+- **Failed checks:** others begin to copy only after 14 days, or at once if fewer than three copies are left that are **good** (two for `large`). Most
+  outages end by themselves, and a state that cuts nodes off for a day should not fill the disks of all others.
+- Whoever waited for the same shelf checks a new pledge at once and then stands down.
+
+### 6.4 Who goes first
+
+If all began at once, there would be hundreds of copies. So each node computes a rank for every known operator who supports the catalogue: the hash of `["neforgeso rank v0", week, catalogue, class, shelf, operator]`, with the calendar week in UTC as in `2027-W05`.
+The lowest goes first; each further place waits six hours longer, or one hour if there are more than 100 operators. Operators in a country that has no copy yet move ahead, then those with another `host`.
+
+- **A wait goes on** with the rank it began with, also when a new week begins.
+- Whoever finds after waiting that nothing is short any more does nothing.
+- **The order can be known in advance, and to a degree arranged,** by choosing a suitable key before being listed. This is accepted: such an operator has to stand on a list, and a pledge that is not kept fails its first
+  check. An order nobody can foresee would have to come from the log, which could then influence it.
+
+### 6.5 Too many copies
+
+The operator with the highest rank among the holders MAY leave a shelf early, with 30 days' notice, marked `"surplus": true`, if for 60 days **every single work** on the shelf would have had its full number of staying, good copies without them.
+
+- While such a notice runs for a shelf, no other holder gives one. If two do so at the same time, the one with the lower rank takes it back.
+- If a work becomes short before the 30 days are over, the notice is taken back.
+- A pledge with `at_least_until` stays.
+
+## 7. Silent nodes
+
+Nobody in danger should have to carry the minimum. The copies that count are kept by operators who can do so in the open.
+
+A **silent node**
+
+- publishes no holdings, is on no operator list, and names neither itself nor a key,
+- accepts no connections, answers nobody and checks its copies only by itself,
+- fetches whole shelves, never single works, and updates of a shelf only when at least 50 works are new or 30 days have passed,
+- takes a new work only when at least three operators have pledged it (two for `large`), and chooses among them at random. Otherwise somebody could list a work that only their own server has, and see who comes for it,
+- asks for each catalogue on a connection, and a way through Tor, of its own, because the set of lists somebody follows can be as telling as a name.
+
+**Whoever serves a silent node sees what it fetches:** the catalogue, the shelf and the works – and, without Tor, its address. A state can run such a server itself.
+Therefore:
+
+- A silent node uses **Tor or a folder**, or a private network its operator has entered (section 8.7). A direct connection is possible, but has to be chosen, with a warning that says exactly this.
+- It MUST NOT fall back from Tor to a direct connection by itself. If Tor does not work, it waits and says so.
+
+**The first start makes no connection at all.** In some countries, using Tor already draws attention. So the software first asks how it may reach others: only by folder, through Tor (also with
+bridges), or directly. Every new node is silent. Becoming an open node is a decision of its own; before it, the software says what will be public: the operator, the country, the
+address, the catalogues and the shelves – and that other known operators see the home address if direct ways are switched on (section 8.6).
+
+A silent node can pass on its copies in a folder (section 8.1). If the open nodes are lost, silent ones can become open, and the library comes back from them. Until then nobody
+knows how many there are, and they are not counted on.
+
+**What remains visible:** Tor hides who is talking to whom, not that Tor is used, and someone who watches both ends can compare times and amounts. A device that is taken away can be searched: the store SHOULD be
+encrypted, but that protects only while it is locked. For people in serious danger, **a folder passed from hand to hand is the safest road**.
+
+## 8. The roads
+
+What is said is the same on all of them. An open node SHOULD offer at least two, one of them Tor.
+
+### 8.1 A folder: disk, stick or web server
+
+```
+neforgeso/
+  v0/
+    bytes/ab/cdef…       bytes under their hash, split after two digits
+    signed/ab/cdef…      signed objects under their id
+    lists/<id>/state     the newest state of a list
+    lists/<id>/keys      the ids of its changes of key, in order
+    log/<origin>/…       the log
+```
+
+The folder is complete in itself: founding records with their keys are in `signed`, so a reader can check, search and read without any network. A node can start
+from it. Whoever puts it on an ordinary web server has a mirror.
+
+Who is right at the start? A folder can be made up entirely. So the software comes with the ids of a few lists and the keys of the log and its witnesses. **OPEN:** how someone checks the software itself.
+
+### 8.2 HTTPS
+
+- **For readers:** the folder above, with `GET` and ranges. No program has to run on the server, and there is no address
+  that takes a title. The server sees the reader's address and which bytes are fetched.
+- **For nodes:** `POST /neforgeso/v0/ask` with one of the messages, with signed answers for checks (section 5.8).
+
+### 8.3 Peer-to-peer
+
+TCP with TLS 1.3 and the key exchange X25519MLKEM768, following the exchange between devices in KPR 0012, section 20: the certificate proves nothing;
+instead, inside the connection, an open node signs its role (`dial` or `listen`), its own id, the id of the other as far as known, and a value that belongs to this connection alone (RFC 8446, 7.5).
+
+- The listener MUST sign. The dialler signs if it is an open node; a silent one says nothing about itself.
+- Whoever dials a certain node MUST end the connection if another one answers.
+- A message is a length, JSON and raw bytes.
+
+There is one difference from kernoid: there, a stranger learns nothing at all. A public library answers strangers. **OPEN:** whether
+the connection should look like ordinary HTTPS, so that it is harder to pick out and block.
+
+### 8.4 Through a gateway
+
+An open node behind a home router connects to a gateway as in 8.3 and sends `register`. Because it has proved its key on this connection, nobody can register in its name. The gateway answers with the address
+it sees. The node keeps the connection open with a sign of life every ten seconds.
+
+```json
+{"connect": {"node": "sha256:…"}}
+```
+
+With `connect`, somebody asks the gateway to be put through. The gateway opens a pipe to the registered node, and through it both make a connection of their own as in 8.3. If both are registered nodes, the gateway also tells each the addresses at which it sees the
+other; a node that does not want this says `"hide": true` in `register`.
+
+- The gateway **cannot read** what passes and cannot take the node's place, since it does not have its key. It does see who is connected with whom, when, and how much passes.
+- It can refuse or cut. So a failed attempt through one gateway is not a failed check until another road was tried. A node SHOULD use two gateways of different operators, and offer
+  Tor as well, which needs no gateway.
+- Piped connections are counted per registered node, not by the address of the gateway.
+
+### 8.5 Tor
+
+From the first version on, for two purposes:
+
+- **To ask without being seen.** Silent nodes and readers reach open nodes through Tor. Every catalogue gets a circuit of its own.
+- **To be reachable without a domain.** An open node offers an onion address. It works behind home routers, and no domain can be taken away. The connection inside is that of 8.3, so the node proves its
+  key and not only its onion address.
+
+A silent reader SHOULD prefer onion addresses, so that no exit of the Tor network sees anything. Whoever fetches much SHOULD spread it over time; the Tor network is run by volunteers as well.
+
+Tor is not written anew: people's safety rests on it, and a client that behaves differently from all others would stand out. Arti, the Tor Project's implementation in Rust, can be built in as a library and can keep connections apart. **OPEN:** whether its onion services are ready for this
+purpose; its own guide to them still warned of serious problems when checked. If not, open nodes use the established Tor program for their onion address.
+
+### 8.6 Directly through routers
+
+From the first version on. Two nodes behind home routers find a direct way, so that much data does not have to pass the gateway. It begins where 8.4 ends: both
+already have a connection of their own through the pipe, and both have proved their keys on it.
+
+**When.** Only before a transfer of more than 32 MiB. Checks and lists stay on the pipe. Otherwise one operator could collect the home addresses of all others simply by checking them.
+
+**With whom.** Only with nodes of operators on the lists a node follows. An operator can switch it off. A node that hides its address, or reaches its gateway through Tor, neither offers nor accepts it. **Silent nodes never use it.**
+
+```json
+{"direct": {"addresses": ["203.0.113.7:4040", "[2001:db8::7]:4040"]}}
+```
+
+1. **From the start,** a node opens its connections to the gateway with address reuse, from the port it also listens on, over IPv4 and IPv6 if it has both. So the gateway sees both addresses.
+2. Each side sends `direct` with at most three addresses: those the gateway sees, and a port the router has opened. **The other takes an address only if the gateway has named the same IP address,** with a port from 1024 up. So nobody can
+   send a node to the door of a third party.
+3. Pairs are formed only of the same kind, IPv4 with IPv4 and IPv6 with IPv6; all are tried at once.
+4. Each measures how long a message takes to the other and back. The one that dialled the first connection, the **dialler**, says "now"; half that time later it begins, and the other begins when the word arrives. Each router takes the other side's packets for an
+   answer and lets them in. TCP provides for such a simultaneous opening (RFC 9293, 3.5).
+5. There are three attempts, two seconds apart. After that the pipe stays, and the next `direct` between the two is allowed after an hour.
+6. On a new connection both prove their keys anew, as in 8.3, in the roles they had before. If several succeed, the dialler chooses one and says so on the pipe.
+7. Only when both have confirmed the chosen one on itself is the pipe closed. The connection to the gateway stays.
+
+With two gateways, the one whose pipe is in use counts. In a large measurement about 70 % of the attempts succeeded, with TCP as often as with QUIC, so no second transport is needed.
+
+Asking the router to open a port (PCP, UPnP) changes the router, so the software asks the operator first. All of this is written by us: it needs nothing but TCP and the connection of 8.3.
+
+### 8.7 In a private network
+
+Tailscale, Headscale, plain WireGuard, the network of a school: nodes that share one reach each other directly, without a gateway and without opening anything. For this
+protocol it is an ordinary road, HTTPS or peer-to-peer, to a private address.
+
+- **It is set by hand.** The operator enters the ids and addresses, or names, of the other nodes: `{"node": "sha256:…", "peer": "100.101.102.103:4040"}`. The private network counts for nothing in
+  itself: keys are proved and hashes checked as everywhere else.
+- **Private addresses stay private.** They never appear in lists. Otherwise a list could make nodes knock on doors inside other people's networks. Unless its operator entered it, a node MUST NOT connect to an address
+  - that the IANA registries of special-purpose addresses do not call globally reachable. Among these are the private ranges and `100.64.0.0/10`, which Tailscale uses and internet providers do too,
+  - that holds an IPv4 address inside an IPv6 one (`::ffff:0:0/96`, `64:ff9b::/96`), unless that one is allowed itself,
+  - that lies in a network the node is attached to, also with public IPv6 addresses, or that is its own address as seen from outside.
+
+  What counts is the address that is really connected to, after the name lookup. Two nodes in one house therefore need an entry by hand.
+- **It does not count alone.** A node that can be reached only in a private network does not count, not even for the others in it; otherwise they would think a work safe that nobody outside can get. To count, it needs a
+  public road as well: Tor or a gateway is enough. Any member with a public road can be the gateway for the others.
+- **Silent nodes** may use one with people they know. The others in it then see who fetches what, and a service that manages the network knows its members. Whoever is in danger should not rely
+  on that; a server of one's own (Headscale) at least leaves out the company.
+- neforgeso never needs such a network, and never sets one up by itself.
+
+### 8.8 Finding each other
+
+Addresses are in the lists of the operators. The software comes with several first addresses in different countries, onion addresses among them; a folder on a stick
+does as well. There is **no public directory that is asked who has a work** (a distributed hash table), because
+strangers would learn from the question who is looking for what. Whoever follows the holdings knows it without asking.
+
+## 9. The log
+
+The log is the one place with an order that is the same for everyone. It follows existing specifications: files as in C2SP
+`tlog-tiles`, witnesses as in `tlog-witness` and `tlog-cosignature`. A state of the log is valid with the signatures of three of five witnesses.
+
+kernoid's own checkpoints (KPR 0013) do not serve here: they order events by hash and cannot show that a newer state only adds to an older one.
+
+### 9.1 What is written into it
+
+| Entry | When |
+|---|---|
+| `founded` | an official list begins |
+| `state` | a new state of such a list: its number and id |
+| `key` | a key of such a list is changed; valid also before it is entered (section 4.5) |
+| `removed` | an official operator marks a work as removed, with the reason |
+| `protocol` | a new version of this document |
+
+No works, no readers, and no names of private persons. **OPEN:** operators who are private persons.
+
+### 9.2 What has to be checked
+
+**Before something is entered:** anyone may hand in a signed object of a list whose founding record names this log. The log checks the signature, that the number follows, and that there is no other state with this number. The witnesses check only that the
+log has grown and nothing in it was changed, not what it says. They sign at least once a week, also without new entries, so that everyone can tell how old a state is.
+
+**By everyone who reads it:**
+
+- A state of an official list MUST NOT be taken unless a valid state of the log contains it. If the log contains two with the same number, that is a contradiction (section 4.4) and the fault of the log.
+- Nodes compare the states of the log they have seen: with every node they check, they ask for its newest one. Two that contradict each other are kept, shown and handed on. They carry the signature of at least one
+  witness who signed both.
+- Whoever runs the log can refuse an entry. The keeper of a list can then found it anew with another log, or without one, using `from`.
+
+### 9.3 Without the log
+
+If the log cannot be reached, what was taken stays valid: works, shelves, pledges, checks and repairs go on. New states of **official** lists have to wait; all other lists do not
+need the log at all.
+
+## 10. An example
+
+A node in Portugal fails without notice. Its operator does not answer.
+
+1. A school in Chile supports the catalogue but does not keep this shelf. In its monthly round it asks the Portuguese node for four chunks, on all its roads. No answer, nor after an hour and after a day.
+   For the school, the pledge has failed: four copies stay, and 250 works are short.
+2. In the following days, others find the same, each for itself.
+3. After 14 days the node is still gone. The school checks the pledges for this shelf it had not checked yet, counts again and computes the ranks: it comes first.
+4. It adds up the sizes, sees that there is room, and fetches the shelf from two holders at once. It checks every hash. One work cannot be had anywhere; it goes into `missing`.
+5. It signs a new state of its holdings with the pledge.
+6. The others learn of it with `states`. Those who were waiting check it at once, count five again and stand down.
+7. If the Portuguese node comes back, there are six. After 60 days, the holder with the highest rank may give 30 days' notice, and while it runs nobody else does.
+
+Nobody had to be asked, and falkOSS had no part in it.
+
+## 11. Limits
+
+First values, to be tried in the pilot. Each node MAY set lower ones.
+
+| What | Limit |
+|---|---|
+| request | 64 KiB |
+| answer without raw bytes | 4 MiB |
+| range of a `get` | 1 MiB |
+| manifest | 4 MiB, 10,000 files |
+| parts of a list | 32,768 |
+| a work of the class `text` | 64 MiB |
+| chunks of a `prove` | 64 |
+| read from disk for `prove`, all askers together | 10 GiB a day |
+| bytes sent a day | set by the operator; half of it kept for known operators |
+| works in `missing` of a pledge | 1,000 |
+| `doubts` | 100 |
+| `wait` | 25 seconds |
+| connection without a request | closed after 60 seconds; not the one to a gateway |
+| time to `hello` | 10 seconds |
+| connections; from one address | 256; 16 |
+| connections through Tor, all together | 64 |
+| pipes to one registered node | 32 |
+| addresses in `direct`; attempts | 3; 3 |
+| lists an unknown node may make another store | 0 |
+
+Connections through Tor have no address by which they could be told apart. So they have a share of their own, and a flood there leaves the other roads free. But for silent nodes Tor is the only road, so this share must not be easy to fill either:
+
+- When it is full, a new connection takes the place of the one that has been idle longest, or else of the one that has received most.
+- A quarter of it is kept for connections younger than a minute. The same holds for the pipes of a gateway.
+- An onion address SHOULD ask for proof of work when many call at once, as the Tor program can. **OPEN:** whether Arti can.
+
+A flood still makes a node slow. Then the asker goes to another holder, chosen at random.
+
+## 12. What can go wrong
+
+| Attack or fault | Answer | What remains |
+|---|---|---|
+| forged or damaged copies | every hash is checked before anything is stored, and again when read | – |
+| rubbish or illegal content pushed onto nodes | nothing can be pushed; a node fetches only what a catalogue it supports lists | a careless catalogue, and works aimed at a certain shelf |
+| works that cannot be fetched, or invented by the thousand | `missing`; the shelf goes on, or stops at the last good state; nobody gives it up | new works on it wait |
+| a thousand false nodes | only known operators count, each once | an operator list that lets the wrong ones in |
+| a node that only pretends to keep a work | everyone checks for themselves, every work once a year | it can fetch the chunks from others |
+| an operator who keeps a work but does not give it to readers | every third round of checks comes from a stranger | answering strangers with `busy` is only shown |
+| somebody named as sponsor against their will | valid only if they say so themselves | the entry in the catalogue, which the software does not show |
+| all copies with one company | `host`, a warning, and others first | wrong statements |
+| an old state shown as the newest | the time in the witnesses' signatures | lists without a log |
+| a keeper who shows different people different lists | the chain of states, log and witnesses | one dishonest witness is enough for a while, until states are compared |
+| stolen key, or an old recovery key | a planned change with both keys beats all others; readers go back to the last valid state | whoever steals both can bring the list to a standstill |
+| lost log, or one that refuses entries | pledges and repairs do not need it; `from` | official lists stand still until then |
+| nodes cut off for a short time | 14 days before others copy | a shelf with few copies is copied at once |
+| a gateway that listens or cuts | encrypted from node to node; other roads | it sees who talks to whom |
+| a list that sends nodes to addresses inside other networks | only public addresses are taken from lists and messages | – |
+| home addresses seen on the direct way | only for known operators and large transfers; can be switched off | those operators see it |
+| flooding with requests | limits per address and per road, a daily budget with a part for known operators, `busy` | attacks from many addresses |
+| holdings show who keeps a banned book | shelves of at least 250 works, mixed by hash; silent nodes | the catalogue an open node supports is visible; classes with few works |
+| **a server that watches silent nodes** | Tor, or a folder; new works only when three operators have them | what is fetched is seen, but not by whom; use of Tor itself |
+| **readers watched on HTTPS** | Tor, or a folder; whole shelves instead of single titles | without Tor, the address and the bytes |
+
+Nor do shelves protect whoever **lists** or **sponsors** a work: they have said so themselves, in public. Catalogues with banned books have to be kept by people who are safe.
+
+Until an independent review, neforgeso promises nobody protection.
+
+## 13. What it is built from
+
+The rule of all falkOSS projects holds here as well ([practices](https://github.com/falkoss/starterpack/blob/main/docs/practices.md), `own-code`): what kernoid has is used, the rest is written by us. The
+exception is what security rests on: cryptographic primitives, TLS and Tor stay with established libraries. What the whole Rust ecosystem shares, such as serde and tokio, is not replaced either.
+
+| Needed | In kernoid | State |
+|---|---|---|
+| canonical JSON, hashes | `kernoid-core` | exists |
+| Merkle trees over chunks | `kernoid-core` | root and check exist; making the proof for any bytes is not public yet |
+| hybrid keys and signatures, signed events | `kernoid-crypt`, KPR 0013 | exists |
+| files under their hash | `kernoid-blob` | exists; whole files are checked on every read, ranges are not – the node checks those against `tree` |
+| requests over HTTPS | `kernoid-http` | the client exists |
+| connection between two nodes | `kernoid-spaces`, KPR 0012, 16 to 22 | for closed groups; that part is a draft until it is reviewed. **OPEN:** a channel for strangers of its own |
+| direct ways through routers, gateway | – | missing; own code |
+| a log with order and witnesses | – | missing; own code, following C2SP |
+| Tor | – | Arti, from outside |
+
+## 14. Open points
+
+- **OPEN:** whether it helps or harms an operator before the law that nobody picks the single works on a shelf. Needs legal advice.
+- **OPEN:** how somebody in danger can suggest a work without being named.
+- **OPEN:** how operators are checked, and who keeps operator lists besides falkOSS (4.8).
+- **OPEN:** whether witnesses use the hybrid keys as well. C2SP defines Ed25519 and ML-DSA-44 and recommends the latter for new ones.
+- **OPEN:** Arti's onion services, and whether they can ask callers for proof of work, and how large shelves behave in the Tor network (8.5).
+- **OPEN:** the numbers: notice, days before copying, interval of checks, countries, works per shelf, days of grace. How they work together with many nodes that fail, leave and cheat is better found out with a simulation than on paper.
+- **OPEN:** licence of the protocol library. MIT is the rule for libraries made to be built into other programs.
+
+## Sources
+
+Checked 2026-12-28.
+
+- kernoid: [KPR 0012, Spaces and streams](https://github.com/kernoid/kernoid/blob/main/kpr/0012-streams.md),
+  [KPR 0013, Signed events](https://github.com/kernoid/kernoid/blob/main/kpr/0013-signed-events.md)
+- C2SP: [tlog-tiles](https://c2sp.org/tlog-tiles), [tlog-witness](https://c2sp.org/tlog-witness),
+  [tlog-cosignature](https://c2sp.org/tlog-cosignature)
+- Arti 2.9: [repository](https://gitlab.torproject.org/tpo/core/arti),
+  [guide to onion services](https://gitlab.torproject.org/tpo/core/arti/-/blob/main/doc/OnionService.md)
+- Recognising a known file although it is stored encrypted: [Convergent encryption](https://en.wikipedia.org/wiki/Convergent_encryption)
+- Direct ways through routers: [Trautwein et al., 2025](https://arxiv.org/abs/2510.27500), abstract (70 % ± 7.1 % for the step itself; TCP and QUIC
+  statistically indistinguishable)
+- Tailscale: [IP and DNS addresses](https://tailscale.com/docs/concepts/ip-and-dns-addresses)
+- RFC 6598 (shared address space), RFC 8446 (TLS 1.3), RFC 8785 (canonical JSON), RFC 9162 (Merkle trees), RFC 9293 (TCP)

@@ -1,0 +1,41 @@
+# CLAUDE.md – neforgeso
+
+Rules for working in this repository. This file is public: nothing personal goes here.
+
+## What this is
+
+neforgeso – the library that does not forget. A falkOSS project.
+The idea is in the [whitepaper](https://github.com/neforgeso/whitepaper), the protocol between nodes in `docs/protocol.md` (draft).
+There is no code yet.
+
+## Practices
+
+The rules every falkOSS project follows are in
+[falkoss/starterpack, docs/practices.md](https://github.com/falkoss/starterpack/blob/main/docs/practices.md), checked by
+its `bin/check-project`. What this repository does differently goes into a section "Deviations from falkOSS practices"
+here, one point per rule with its reason.
+
+## Principles
+
+- **Everything included:** one edition, every feature free; no paid tiers, licence keys or unlocks.
+- **No telemetry.** Only connections that are technically needed or that users start themselves.
+
+## Licences
+
+- Everything here: **AGPL-3.0-or-later**, an SPDX header in every own source file; REUSE checked in CI.
+- The documentation's text (`docs/**/*.md`) is **CC BY 4.0**.
+- `docs/assets/`
+  are copies from `neforgeso/brand` under CC BY-ND 4.0 – update them by copying, never edit them here.
+- Code taken over from elsewhere keeps its licence and names its origin.
+
+## Rules
+
+- English in code, docs and commits; commits signed off (`git commit -s`).
+- No personal data in tracked files (names, paths like `/Users/…`, hostnames, keys).
+- Claims need a source; unverified statements are marked **OPEN**.
+- No externally loaded fonts or scripts in anything web-based.
+- What users notice goes into `CHANGELOG.md` under `[Unreleased]`, in the commit that changes it.
+
+## Checks
+
+<!-- OPEN: format, lints, tests. -->
