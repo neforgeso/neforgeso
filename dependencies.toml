@@ -4,6 +4,18 @@
 # and what is no longer used.
 
 [cargo]
+axum = "routing and extractors over hyper: the HTTP server, beyond 2000 lines"
+futures-core = "the trait axum takes the pieces of a long answer by; it holds nothing else"
 serde = "what the ecosystem has agreed on for serialisation"
 serde_json = "JSON for serde, for input that is not trusted"
 thiserror = "what the ecosystem has agreed on for the errors of libraries; kernoid uses it throughout"
+tokio = "the asynchronous runtime the ecosystem has agreed on"
+utoipa = "OpenAPI from the code, beyond 2000 lines"
+
+[npm]
+"@sveltejs/vite-plugin-svelte" = "Svelte's own part for Vite"
+openapi-typescript = "types from api/openapi.json, beyond 2000 lines; only for the build"
+svelte = "the framework of the web app"
+svelte-check = "the type check of Svelte's components; only for the build"
+typescript = "the language of the web app; only for the build"
+vite = "the web app's build and development server; only for the build"

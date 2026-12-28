@@ -1,0 +1,435 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "neforgeso",
+    "description": "The library on this device, to be read: catalogues, works, and what is in their books.",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    },
+    "version": "0.0.0"
+  },
+  "paths": {
+    "/api/v1/catalogues": {
+      "get": {
+        "tags": [],
+        "summary": "The catalogues and their works.",
+        "operationId": "catalogues",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Catalogue"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/works/{work}/files": {
+      "get": {
+        "tags": [],
+        "summary": "The files of a work.",
+        "operationId": "files",
+        "parameters": [
+          {
+            "name": "work",
+            "in": "path",
+            "description": "its id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/File"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/works/{work}/files/{number}/book": {
+      "get": {
+        "tags": [],
+        "summary": "The chapters and the table of contents of a book.",
+        "operationId": "book",
+        "parameters": [
+          {
+            "name": "work",
+            "in": "path",
+            "description": "its id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the file in it, from 0",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Book"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Book": {
+        "type": "object",
+        "description": "What a reader needs to know of a book.",
+        "required": [
+          "order",
+          "contents"
+        ],
+        "properties": {
+          "contents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Place"
+            },
+            "description": "Its table of contents."
+          },
+          "order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The files of its chapters, in the order of reading."
+          }
+        }
+      },
+      "Catalogue": {
+        "type": "object",
+        "description": "A catalogue.",
+        "required": [
+          "id",
+          "name",
+          "own",
+          "contradiction",
+          "works"
+        ],
+        "properties": {
+          "contradiction": {
+            "type": "boolean",
+            "description": "Two versions of it, both signed, contradict each other: it stands still."
+          },
+          "id": {
+            "type": "string",
+            "description": "`sha256:…`"
+          },
+          "name": {
+            "type": "string"
+          },
+          "own": {
+            "type": "boolean",
+            "description": "Whether it is kept on this device."
+          },
+          "signed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When that was signed, in milliseconds since 1970.",
+            "minimum": 0
+          },
+          "state": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The number of its newest state; none if there is none yet.",
+            "minimum": 0
+          },
+          "works": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Work"
+            }
+          },
+          "wrong": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it cannot be read."
+          }
+        }
+      },
+      "File": {
+        "type": "object",
+        "description": "A file of a work.",
+        "required": [
+          "path",
+          "media",
+          "size",
+          "reading"
+        ],
+        "properties": {
+          "media": {
+            "type": "string",
+            "description": "Its media type, as `application/epub+zip`."
+          },
+          "path": {
+            "type": "string",
+            "description": "Its name in the work."
+          },
+          "reading": {
+            "$ref": "#/components/schemas/Reading"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "In bytes.",
+            "minimum": 0
+          }
+        }
+      },
+      "Place": {
+        "type": "object",
+        "description": "An entry of a table of contents.",
+        "required": [
+          "title",
+          "depth"
+        ],
+        "properties": {
+          "depth": {
+            "type": "integer",
+            "description": "How deep it lies below others, from 0.",
+            "minimum": 0
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The file in the book it leads to; none for a mere heading."
+          },
+          "fragment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The place in that file, as it stands after `#`."
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "description": "What went wrong.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "What happened, in English."
+          }
+        }
+      },
+      "Reading": {
+        "type": "string",
+        "description": "How a file can be read here.",
+        "enum": [
+          "book",
+          "text",
+          "other"
+        ]
+      },
+      "Right": {
+        "type": "object",
+        "description": "What a catalogue has recorded about the rights in a work.",
+        "required": [
+          "place",
+          "status"
+        ],
+        "properties": {
+          "licence": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The licence by its SPDX name."
+          },
+          "place": {
+            "type": "string",
+            "description": "A country (ISO 3166-1), or `*` for all others."
+          },
+          "status": {
+            "type": "string",
+            "description": "`public-domain`, `licence`, `consent` or `unknown`."
+          }
+        }
+      },
+      "Work": {
+        "type": "object",
+        "description": "What a catalogue says about a work.",
+        "required": [
+          "id",
+          "title",
+          "by",
+          "lang",
+          "kind",
+          "size",
+          "rights",
+          "removed"
+        ],
+        "properties": {
+          "by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Its authors."
+          },
+          "id": {
+            "type": "string",
+            "description": "`sha256:…`"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`text` or `scan`."
+          },
+          "lang": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Its languages, as `de`."
+          },
+          "made": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it was made, as `1808`."
+          },
+          "removed": {
+            "type": "boolean",
+            "description": "Whether the catalogue has marked it as removed."
+          },
+          "rights": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Right"
+            }
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "All its files together, in bytes.",
+            "minimum": 0
+          },
+          "stage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How far a text is: `machine`, `corrected` or `checked`."
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

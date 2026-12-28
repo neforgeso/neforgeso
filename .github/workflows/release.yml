@@ -95,6 +95,21 @@ jobs:
       - name: Crates to publish
         id: crates
         run: scripts/unpublished-crates.sh >> "$GITHUB_OUTPUT"
+      # neforgeso-web carries the web app, so it is built first.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.crates.outputs.names != ''
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.crates.outputs.names != ''
+        with:
+          node-version: 26
+      - name: Web app
+        if: steps.crates.outputs.names != ''
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         if: steps.crates.outputs.names != ''
         id: auth
@@ -104,10 +119,12 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
           NAMES: ${{ steps.crates.outputs.names }}
         run: |
-          # Cargo publishes the crates in the order they depend on each other; the script waits when crates.io's index
-          # is slow to show one.
+          # The web app in the crate is built, not committed: cargo counts it as a change, hence --allow-dirty – once
+          # nothing tracked has changed. Cargo publishes the crates in the order they depend on each other; the script
+          # waits when crates.io's index is slow to show one.
+          git diff --quiet HEAD || { echo "::error::tracked files changed during the build"; exit 1; }
           # shellcheck disable=SC2086 # crate names, one word each
-          scripts/publish-crates.sh $NAMES
+          scripts/publish-crates.sh --allow-dirty $NAMES
 
   # The release on GitHub, last: the changelog's section of the version. A pre-release before 1.0.
   announce:

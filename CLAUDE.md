@@ -14,6 +14,8 @@ The code is the first cut of a node: one device and copies in folders, no networ
 | `neforgeso-epub` | the strict profile for books (`docs/epub.md`) |
 | `neforgeso-store` | the folder of the protocol (8.1) |
 | `neforgeso-service` | every command and query; interfaces use only this one |
+| `neforgeso-api` | the HTTP server of `nefo serve`: the interface, the files of books, who is answered (`guard.rs`) |
+| `neforgeso-web` | the built web app from `web/`, embedded |
 | `neforgeso` | the program `nefo` |
 
 ## Practices
@@ -53,6 +55,9 @@ here, one point per rule with its reason.
 
 - `cargo fmt --check`, `cargo clippy --locked --all-targets` and `cargo test --locked`; `cargo deny check`; `scripts/check-age.py` after a
   change of `Cargo.lock`.
+- The web app, in `web/`: `pnpm check` and `pnpm build` (into `crates/neforgeso-web/web`, not committed). After a change of the interface
+  `nefo openapi > api/openapi.json`, then `pnpm api`; a test and CI compare both.
+- Books are strangers' work: whatever serves or shows them keeps `BOOK_POLICY`, the frame's `sandbox` without `allow-scripts`, and the checks in `guard.rs`.
 - Tests never touch the system's key store: `Secrets::Folder`, or `NEFO_KEYS` for the program.
 - `crates/neforgeso-core/tests/vectors.json` is written by an ignored test (`write_vectors`), only when a case is added.
 - Where the protocol leaves something open, the code says so in a comment with **OPEN**; `docs/protocol.md` changes only after consultation with the maintainer.

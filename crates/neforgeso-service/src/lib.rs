@@ -7,6 +7,7 @@
 
 mod known;
 mod secrets;
+mod shelf;
 mod transfer;
 
 use std::{
@@ -36,10 +37,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 use known::Known;
-pub use neforgeso_core::catalogue::Entry;
-pub use neforgeso_epub::Report as Book;
+pub use neforgeso_core::{catalogue::Entry, work::File as WorkFile};
+pub use neforgeso_epub::{Book as OpenBook, Place, Report as Book};
 pub use neforgeso_store::Condition;
 pub use secrets::Secrets;
+pub use shelf::{Shelf, Unreadable};
 pub use transfer::{Became, Report, Work, Works};
 use transfer::{Target, bring_all, condition, keep_branch, keys_in, still_contradict, transfer};
 
@@ -54,7 +56,8 @@ pub struct Library {
     home: PathBuf,
     folder: Folder,
     secrets: Secrets,
-    _lock: fs::File,
+    /// None for a library that is only read.
+    _lock: Option<fs::File>,
 }
 
 /// What is said about a work when it is added.
@@ -158,7 +161,7 @@ impl Library {
         }
         let folder = Folder::create(home)?;
         folder.tidy()?;
-        Ok(Library { home: home.to_owned(), folder, secrets, _lock: lock })
+        Ok(Library { home: home.to_owned(), folder, secrets, _lock: Some(lock) })
     }
 
     /// The id of the catalogue kept here.

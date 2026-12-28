@@ -1,3 +1,6 @@
 .DS_Store
 
 /target/
+
+/web/node_modules/
+/crates/neforgeso-web/web/

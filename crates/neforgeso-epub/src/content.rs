@@ -566,7 +566,7 @@ impl<'a> Checker<'a> {
 }
 
 /// Whether a `<nav>` is the table of contents.
-fn names_contents(tag: &Tag) -> bool {
+pub(crate) fn names_contents(tag: &Tag) -> bool {
     tag.attributes.iter().any(|one| {
         one.namespace == OPS && one.local == "type" && one.value.split_whitespace().any(|word| word == "toc")
     })

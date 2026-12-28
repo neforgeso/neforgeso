@@ -37,6 +37,10 @@ pub(crate) struct Package {
     pub files: BTreeMap<String, Kind>,
     /// The table of contents.
     pub nav: Option<String>,
+    /// The media types of those files that have one the profile knows.
+    pub media: BTreeMap<String, String>,
+    /// The chapters in the order of reading, without those beside it (`linear="no"`).
+    pub order: Vec<String>,
 }
 
 /// The core media types of EPUB 3.3 (3.2) without scripts, and how the names of such files end: some programs go by that.
@@ -242,7 +246,7 @@ pub(crate) fn read(files: &Files, report: &mut Report) -> Option<Package> {
         report.refuse(Rule::Package, &root, None, "`unique-identifier` names no identifier of the book");
     }
 
-    let mut package = Package { files: BTreeMap::new(), nav: None };
+    let mut package = Package { files: BTreeMap::new(), nav: None, media: BTreeMap::new(), order: Vec::new() };
     let mut navs = 0;
     let mut paths = BTreeMap::new();
     for (id, item) in &items {
@@ -272,6 +276,9 @@ pub(crate) fn read(files: &Files, report: &mut Report) -> Option<Package> {
             report.refuse(Rule::Files, &root, item.line, format!("{path}: {wrong}"));
         }
         let kind = known.map_or(Kind::Media, |(kind, _)| kind);
+        if known.is_some() {
+            package.media.insert(path.clone(), item.media.clone());
+        }
         if item.nav {
             navs += 1;
             package.nav = Some(path.clone());
@@ -295,7 +302,7 @@ pub(crate) fn read(files: &Files, report: &mut Report) -> Option<Package> {
     }
 
     let mut placed = BTreeSet::new();
-    for (id, _, line) in &spine {
+    for (id, linear, line) in &spine {
         let Some(&path) = paths.get(id.as_str()) else {
             // If the file is missing, that has been said.
             if !items.contains_key(id) {
@@ -308,6 +315,8 @@ pub(crate) fn read(files: &Files, report: &mut Report) -> Option<Package> {
         }
         if !placed.insert(path) {
             report.refuse(Rule::Order, &root, *line, format!("{path} is in the order twice"));
+        } else if *linear && package.files[path] == Kind::Chapter {
+            package.order.push(path.clone());
         }
     }
     if !spine.iter().any(|(_, linear, _)| *linear) {

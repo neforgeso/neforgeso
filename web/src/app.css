@@ -1,0 +1,284 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* The colours of neforgeso/brand; system fonts only – nothing is loaded from elsewhere. */
+:root {
+  --bg: #ffffff;
+  --panel: #f4f6fa;
+  --fg: #14202b;
+  --quiet: #55636f;
+  --line: #d0d7de;
+  --accent: #4f68e8;
+  --on-accent: #ffffff;
+  --wrong: #b3261e;
+  color-scheme: light dark;
+  font: 1rem/1.5 system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117;
+    --panel: #12171e;
+    --fg: #e6edf3;
+    --quiet: #8b949e;
+    --line: #2a333d;
+    --accent: #6f88ff;
+    --on-accent: #0d1117;
+    --wrong: #ff8a80;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+main {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 1rem 1.25rem 4rem;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem 1.25rem;
+  border-bottom: 1px solid var(--line);
+}
+
+a {
+  color: var(--accent);
+}
+
+.home {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+h1 {
+  margin: 1.25rem 0 0.75rem;
+  font-size: 1.75rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+h2 {
+  margin: 2rem 0 0.5rem;
+  font-size: 1.05rem;
+}
+
+.quiet,
+.by {
+  color: var(--quiet);
+}
+
+.quiet {
+  font-size: 0.9rem;
+}
+
+.wrong {
+  color: var(--wrong);
+}
+
+.id {
+  margin-top: 2.5rem;
+  overflow-wrap: anywhere;
+}
+
+form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+input,
+select,
+button,
+.button {
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+}
+
+input {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.button {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  text-decoration: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+ul,
+ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.works li {
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.works a {
+  display: block;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.mark {
+  color: var(--wrong);
+  font-size: 0.9rem;
+}
+
+.files li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+  overflow-wrap: anywhere;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.35rem 1.25rem;
+  margin: 0;
+}
+
+dt {
+  color: var(--quiet);
+}
+
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.reader {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+
+.reader header,
+.reader footer {
+  padding: 0.4rem 0.75rem;
+}
+
+.reader h1 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 1rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader .home {
+  padding: 0.3rem 0.6rem;
+  font-size: 1.2rem;
+}
+
+.group {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.middle {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.middle > p {
+  margin: 2rem auto;
+  padding: 0 1.25rem;
+}
+
+.reader nav {
+  flex: 0 0 18rem;
+  padding: 0.75rem;
+  overflow-y: auto;
+  border-inline-end: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.reader nav a {
+  display: block;
+  padding: 0.25rem 0.4rem;
+  color: inherit;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.reader nav a:hover {
+  text-decoration: underline;
+}
+
+.reader nav a[aria-current] {
+  border-inline-start: 3px solid var(--accent);
+  font-weight: 600;
+}
+
+/* Books expect paper. */
+iframe {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: #ffffff;
+  color-scheme: light;
+  opacity: 0;
+}
+
+iframe.ready {
+  opacity: 1;
+}
+
+.reader footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+}
+
+@media (max-width: 900px) {
+  .reader nav {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+  }
+}

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Format, lints and tests on Linux, macOS and Windows; dependencies (cargo deny). The licence check (REUSE) and a sign-off
+# The web app, then format, lints and tests on Linux, macOS and Windows; dependencies (cargo deny). The licence check (REUSE) and a sign-off
 # (DCO) on every commit come from falkoss/starterpack, pinned by commit. Actions are pinned by commit, with the version
 # as a comment.
 name: CI
@@ -32,7 +32,25 @@ jobs:
     runs-on: ${{ matrix.os == 'macos-latest' && fromJSON(needs.macos.outputs.runner) || matrix.os }}
     timeout-minutes: 30
     steps:
+      # Generated files are compared byte by byte.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The web app first: the program embeds its build.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - name: Web app – install, types from api/openapi.json up to date, check, build
+        working-directory: web
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm api
+          git diff --exit-code src/lib/api-types.ts
+          pnpm check
+          pnpm build
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3

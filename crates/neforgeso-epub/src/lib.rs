@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The strict profile for books in EPUB (`docs/epub.md`): [`check`] reads a book and names every place that breaks one of
-//! its seven rules. It changes nothing and loads nothing.
+//! its seven rules. It changes nothing and loads nothing. [`Book`] opens one for reading.
 //!
 //! It helps whoever takes a book into a catalogue. A program that shows books must not rely on it: it has to keep
 //! scripts and the network shut itself.
 
 mod archive;
+mod book;
 mod content;
 mod css;
 mod package;
 mod xml;
 
 use std::{collections::BTreeMap, fmt};
+
+pub use book::{Book, Place};
 
 /// The largest book that is read, in bytes.
 pub const MAX_BOOK: usize = 256 << 20;

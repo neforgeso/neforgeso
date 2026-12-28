@@ -16,6 +16,8 @@ The documentation is at [neforgeso.dev](https://neforgeso.dev).
 | Path | What |
 |---|---|
 | [crates/](crates/) | the software: the protocol, the folder, the commands and the program `nefo` |
+| [web/](web/) | the web app of `nefo serve` – Svelte, embedded in the program |
+| [api/openapi.json](api/openapi.json) | the interface of `nefo serve`, from the code (`nefo openapi`) |
 | [docs/](docs/) | the documentation site – Jekyll, published by GitHub Actions |
 
 The brand kit lives in its own repository, [neforgeso/brand](https://github.com/neforgeso/brand).
@@ -28,9 +30,16 @@ cargo run -- add faust.epub --title "Faust" --by "Johann Wolfgang von Goethe" --
 cargo run -- publish
 cargo run -- copy /path/to/stick
 cargo run -- check /path/to/stick
+cargo run -- serve
 ```
 
-Whoever gets the stick takes the catalogue in with `follow`. The program opens no connection. It is early: later versions may not read
+`serve` opens the library in the browser, [on this device only](docs/reading.md). It carries the web app, which is built first, with Node 26 and pnpm:
+
+```bash
+cd web && pnpm install --frozen-lockfile && pnpm build
+```
+
+Whoever gets the stick takes the catalogue in with `follow`. The program opens no connection to others. It is early: later versions may not read
 the catalogues it makes, and until an independent review neforgeso promises nobody protection.
 
 ## The name

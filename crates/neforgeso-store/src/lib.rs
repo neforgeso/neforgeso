@@ -245,8 +245,17 @@ impl Folder {
         Ok(there)
     }
 
+    /// The bytes under a hash. Reading them fails at the end with `InvalidData` if they are damaged.
+    pub fn open_file(&self, hash: &Sha256Hash) -> Result<Option<Box<dyn io::Read + Send>>> {
+        // `contains` is false for what is no ordinary file.
+        if !self.bytes.contains(hash)? {
+            return Ok(None);
+        }
+        Ok(self.bytes.open(hash)?)
+    }
+
     /// Bytes that are held in memory, if they are not larger than `most`.
-    fn small(&self, hash: &Sha256Hash, most: u64) -> Result<Option<Vec<u8>>> {
+    pub fn small(&self, hash: &Sha256Hash, most: u64) -> Result<Option<Vec<u8>>> {
         // `contains` is false for what is no ordinary file.
         if !self.bytes.contains(hash)? {
             return Ok(None);

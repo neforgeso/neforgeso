@@ -3,8 +3,8 @@
 
 use std::{
     io::{self, IsTerminal, Read, Write},
-    path::PathBuf,
-    process::ExitCode,
+    path::{Path, PathBuf},
+    process::{ExitCode, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -14,7 +14,7 @@ use kernoid_runtime::{
     error::{Context, Result},
     system,
 };
-use neforgeso_service::{Added, Became, Book, Condition, Details, Library, NewKey, Report, Secrets, Works};
+use neforgeso_service::{Added, Became, Book, Condition, Details, Library, NewKey, Report, Secrets, Shelf, Works};
 
 commands! {
     /// The library that does not forget. An early version: later ones may not read its catalogues any more.
@@ -84,6 +84,17 @@ commands! {
             #[arg(long)]
             catalogue: Option<Sha256Hash>,
         },
+        /// Read the library in the browser, on this device only. Ends with Ctrl-C.
+        Serve {
+            /// Where the browser finds it; 0 for any port that is free.
+            #[arg(long, default = "18742")]
+            port: u16,
+            /// Only say the address, and open no browser.
+            #[arg(long)]
+            no_browser: bool,
+        },
+        /// Print the description of the interface that `serve` offers to programs (OpenAPI).
+        Openapi,
         /// The key of the catalogue.
         Key {
             #[arg(command)]
@@ -134,6 +145,15 @@ fn run(nefo: Nefo) -> Result<bool> {
         Some(folder) => folder,
         None => system::data_dir().context("there is no place for data; --library names one")?.join("neforgeso"),
     };
+    match nefo.command {
+        // Both write nothing, so they need no lock.
+        Command::Serve { port, no_browser } => return serve(&home, port, !no_browser),
+        Command::Openapi => {
+            print!("{}", neforgeso_api::openapi());
+            return Ok(true);
+        }
+        _ => {}
+    }
     let library = Library::open(&home, nefo.keys.map_or(Secrets::System, Secrets::Folder))?;
     match nefo.command {
         Command::Init { name } => {
@@ -253,6 +273,7 @@ fn run(nefo: Nefo) -> Result<bool> {
             }
             Ok(fine && !reports.is_empty())
         }
+        Command::Serve { .. } | Command::Openapi => unreachable!("done above"),
         Command::Key { command: Key::Change { emergency, last, catalogue } } => {
             let code = if io::stdin().is_terminal() {
                 ask_for_code()?
@@ -376,6 +397,34 @@ fn described(entry: &neforgeso_service::Entry) -> String {
         text += &format!(" [{}]", plain(&entry.lang.join(", ")));
     }
     text
+}
+
+/// Shows the library in the browser.
+fn serve(home: &Path, port: u16, browser: bool) -> Result<bool> {
+    let shelf = Shelf::open(home).context("`nefo init` makes a library, `nefo follow` takes one from a folder")?;
+    let ready = |address| {
+        let address = format!("http://{address}/");
+        println!("The library is open at {address} – on this device only. Ctrl-C closes it.");
+        if browser && !open_browser(&address) {
+            println!("The browser could not be opened: enter the address there yourself.");
+        }
+    };
+    neforgeso_api::serve(shelf, port, ready)
+        .with_context(|| format!("port {port} cannot be used; --port names another, or 0 for any that is free"))?;
+    Ok(true)
+}
+
+/// Opens an address of our own in the browser the user has chosen.
+fn open_browser(address: &str) -> bool {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let (none, no) = (Stdio::null(), Stdio::null());
+    std::process::Command::new(program).arg(address).stdin(Stdio::null()).stdout(none).stderr(no).spawn().is_ok()
 }
 
 /// Asks for the recovery code without showing what is typed.

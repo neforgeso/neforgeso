@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "neforgeso-api"
+description = "The HTTP interface of neforgeso on the device itself: catalogues and works in JSON, and the pages of books"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+futures-core.workspace = true
+kernoid-codec = { workspace = true, features = ["percent"] }
+kernoid-core.workspace = true
+neforgeso-service.workspace = true
+neforgeso-web.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+utoipa.workspace = true
+
+[dev-dependencies]
+kernoid-codec = { workspace = true, features = ["zip"] }
+neforgeso-core.workspace = true
+neforgeso-store.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
