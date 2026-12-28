@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 pub use neforgeso_core::catalogue::Entry;
+pub use neforgeso_epub::Report as Book;
 pub use neforgeso_store::Condition;
 pub use secrets::Secrets;
 pub use transfer::{Became, Report, Work, Works};
@@ -65,6 +66,15 @@ pub struct Details {
     pub rights: String,
     /// The country the rights are for (ISO 3166-1), or `*`.
     pub place: String,
+}
+
+/// What became of files that were to be added.
+#[derive(Debug, Clone)]
+pub enum Added {
+    /// They are a work of the library now. With what could be better in its books, by file name.
+    Taken(Work, Vec<(String, Book)>),
+    /// Nothing was taken in: these books do not keep the profile for EPUB (`docs/epub.md`).
+    Refused(Vec<(String, Book)>),
 }
 
 /// A catalogue in the library.
@@ -220,8 +230,8 @@ impl Library {
     }
 
     /// Takes files as one work into the library and notes it for the next state. The same files again correct what is said
-    /// about them.
-    pub fn add(&self, files: &[PathBuf], details: &Details) -> Result<Work> {
+    /// about them. A book in EPUB has to keep the strict profile; no file is ever changed.
+    pub fn add(&self, files: &[PathBuf], details: &Details) -> Result<Added> {
         let own = self.own()?;
         let right = right(details)?;
         ensure!(!details.title.trim().is_empty(), "the work needs a title");
@@ -244,6 +254,19 @@ impl Library {
             let media = media(path, &name)?;
             ensure!(named.insert(name.clone(), (path, media)).is_none(), "two files are called {name:?}");
         }
+        let mut books = BTreeMap::new();
+        for (name, (path, media)) in &named {
+            if *media == EPUB {
+                let size = fs::metadata(path).with_context(|| format!("{} cannot be read", path.display()))?.len();
+                ensure!(size <= neforgeso_epub::MAX_BOOK as u64, "{name} is too large to be checked");
+                let bytes = fs::read(path).with_context(|| format!("{} cannot be read", path.display()))?;
+                books.insert(name.clone(), (Sha256Hash::of(&bytes), neforgeso_epub::check(&bytes)));
+            }
+        }
+        if books.values().any(|(_, book)| !book.refused.is_empty()) {
+            books.retain(|_, (_, book)| !book.refused.is_empty());
+            return Ok(Added::Refused(books.into_iter().map(|(name, (_, book))| (name, book)).collect()));
+        }
         let mut manifest = Manifest { v: VERSION, files: Vec::new(), previous: None };
         for (name, (path, media)) in named {
             let (sha256, size, tree) = self.folder.take_file(path).map_err(|e| match e {
@@ -252,6 +275,8 @@ impl Library {
                 }
                 e => e.into(),
             })?;
+            let same = books.get(&name).is_none_or(|(checked, _)| *checked == sha256);
+            ensure!(same, "{} changed while it was read", path.display());
             manifest.files.push(File { path: name, media: media.into(), size, sha256, tree });
         }
         let bytes = manifest.to_bytes()?;
@@ -286,7 +311,8 @@ impl Library {
         draft.retain(|entry| entry.work != work);
         draft.push(entry);
         self.set_local("draft.json", &draft)?;
-        Ok(added)
+        books.retain(|_, (_, book)| !book.hints.is_empty());
+        Ok(Added::Taken(added, books.into_iter().map(|(name, (_, book))| (name, book)).collect()))
     }
 
     /// Signs a new state with what was added since the last one.
@@ -479,7 +505,9 @@ fn right(details: &Details) -> Result<Right> {
     Ok(Right { place, status: status.into(), since: None, more })
 }
 
-/// The format of a file: EPUB, PDF or text. What is inside is not checked further yet.
+const EPUB: &str = "application/epub+zip";
+
+/// The format of a file: EPUB, PDF or text. What is inside a PDF is not checked yet.
 fn media(path: &Path, name: &str) -> Result<&'static str> {
     use std::io::Read;
     let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase()).unwrap_or_default();
@@ -494,7 +522,7 @@ fn media(path: &Path, name: &str) -> Result<&'static str> {
     let text = match extension.as_str() {
         "epub" => {
             ensure!(begins(&mut file, b"PK\x03\x04")?, "{name} is not an EPUB");
-            return Ok("application/epub+zip");
+            return Ok(EPUB);
         }
         "pdf" => {
             ensure!(begins(&mut file, b"%PDF-")?, "{name} is not a PDF");

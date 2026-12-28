@@ -16,12 +16,14 @@ publish = false
 # least 14 days old (scripts/check-age.py). The crates name each other by version, too: crates.io asks for it.
 [workspace.dependencies]
 neforgeso-core = { path = "crates/neforgeso-core", version = "0.0.0" }
+neforgeso-epub = { path = "crates/neforgeso-epub", version = "0.0.0" }
 neforgeso-service = { path = "crates/neforgeso-service", version = "0.0.0" }
 neforgeso-store = { path = "crates/neforgeso-store", version = "0.0.0" }
 kernoid-blob = "0.12.0"
 kernoid-codec = "0.12.0"
 kernoid-core = { version = "0.12.0", features = ["log"] }
 kernoid-crypt = "0.12.0"
+kernoid-markup = "0.12.0"
 kernoid-runtime = "0.12.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.154"

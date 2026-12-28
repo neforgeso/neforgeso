@@ -11,6 +11,7 @@ The code is the first cut of a node: one device and copies in folders, no networ
 | Crate | What |
 |---|---|
 | `neforgeso-core` | the protocol without files and network: works, catalogues, states, keys, the rules for following |
+| `neforgeso-epub` | the strict profile for books (`docs/epub.md`) |
 | `neforgeso-store` | the folder of the protocol (8.1) |
 | `neforgeso-service` | every command and query; interfaces use only this one |
 | `neforgeso` | the program `nefo` |

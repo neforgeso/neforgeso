@@ -10,11 +10,11 @@ use std::{
 
 use kernoid_core::Sha256Hash;
 use kernoid_runtime::{
-    cli, commands,
+    bail, cli, commands,
     error::{Context, Result},
     system, terminal,
 };
-use neforgeso_service::{Became, Condition, Details, Library, NewKey, Report, Secrets, Works};
+use neforgeso_service::{Added, Became, Book, Condition, Details, Library, NewKey, Report, Secrets, Works};
 
 commands! {
     /// The library that does not forget. An early version: later ones may not read its catalogues any more.
@@ -37,7 +37,7 @@ commands! {
             /// What the catalogue is called.
             name: String,
         },
-        /// Take in a work: one file, or several that belong together. The same files again correct what is said about them.
+        /// Take in a work: one file, or several that belong together. Books in EPUB are checked first. The same files again correct what is said about them.
         Add {
             #[arg(required)]
             files: Vec<PathBuf>,
@@ -140,7 +140,26 @@ fn run(nefo: Nefo) -> Result<bool> {
             Ok(true)
         }
         Command::Add { files, title, by, lang, made, rights, place, kind, stage } => {
-            let work = library.add(&files, &Details { title, by, lang, made, kind, stage, rights, place })?;
+            let details = Details { title, by, lang, made, kind, stage, rights, place };
+            let (work, books) = match library.add(&files, &details)? {
+                Added::Taken(work, books) => (work, books),
+                Added::Refused(books) => {
+                    for (name, Book { refused, more, .. }) in &books {
+                        eprintln!("{} does not keep the profile for books in EPUB:", plain(name));
+                        refused.iter().for_each(|one| eprintln!("  {}", plain(&one.to_string())));
+                        if *more > 0 {
+                            eprintln!("  … and {more} more places");
+                        }
+                    }
+                    bail!(
+                        "nothing was taken in. The rules and what to do are in neforgeso's documentation, docs/epub.md"
+                    );
+                }
+            };
+            for (name, book) in &books {
+                println!("{} could be better:", plain(name));
+                hints(&book.hints.iter().map(ToString::to_string).collect::<Vec<_>>());
+            }
             println!("{} is taken in: {}", plain(&work.title), work.id);
             println!("It is in the catalogue after `nefo publish`.");
             Ok(true)
@@ -242,6 +261,15 @@ fn run(nefo: Nefo) -> Result<bool> {
             println!("Now sign a state with it: `nefo publish`. Then bring it to the copies: `nefo copy`.");
             Ok(true)
         }
+    }
+}
+
+/// Names a few of the hints; a book can have hundreds of the same kind.
+fn hints(hints: &[String]) {
+    const SHOWN: usize = 10;
+    hints.iter().take(SHOWN).for_each(|one| println!("  {}", plain(one)));
+    if hints.len() > SHOWN {
+        println!("  … and {} more", hints.len() - SHOWN);
     }
 }
 

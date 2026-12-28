@@ -7,7 +7,8 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use neforgeso_service::{Became, Condition, Details, Library, Report, Secrets, Work};
+use kernoid_codec::zip::ZipWriter;
+use neforgeso_service::{Added, Became, Condition, Details, Library, Report, Secrets, Work};
 
 /// A folder of its own, removed at the end.
 struct Place(PathBuf);
@@ -39,7 +40,7 @@ impl Place {
 
     fn add(&self, library: &Library, name: &str) -> Work {
         let file = self.file(&format!("{name}.txt"), format!("The text of {name}. ").repeat(30_000).as_bytes());
-        library.add(&[file], &details(name)).unwrap()
+        taken(library.add(&[file], &details(name)).unwrap())
     }
 
     /// A library with a published catalogue of these works, and its recovery code.
@@ -58,6 +59,28 @@ impl Drop for Place {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+fn taken(added: Added) -> Work {
+    match added {
+        Added::Taken(work, _) => work,
+        Added::Refused(books) => panic!("{books:?}"),
+    }
+}
+
+/// A small book in EPUB with this in its only chapter.
+fn epub(body: &str) -> Vec<u8> {
+    let container = r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#;
+    let package = r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="i"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="i">x</dc:identifier><dc:title>x</dc:title><dc:language>de</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest><spine><itemref idref="a"/></spine></package>"#;
+    let chapter = format!(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"/>{body}</body></html>"#
+    );
+    let mut zip = ZipWriter::new(Vec::new(), "2026-01-01T00:00:00Z".parse().unwrap());
+    zip.add("mimetype", b"application/epub+zip").unwrap();
+    zip.add("META-INF/container.xml", container.as_bytes()).unwrap();
+    zip.add("book.opf", package.as_bytes()).unwrap();
+    zip.add("a.xhtml", chapter.as_bytes()).unwrap();
+    zip.finish().unwrap()
 }
 
 fn details(title: &str) -> Details {
@@ -311,9 +334,12 @@ fn what_is_added() {
     assert!(library.copy(&place.dir("stick")).is_err(), "nothing to copy");
     assert!(!place.0.join("stick/neforgeso").exists());
 
-    for (name, content) in
-        [("a.epub", b"no zip".as_slice()), ("a.pdf", b"text"), ("a.jpg", b"\xff\xd8\xff"), ("a.bin", b"a\0b")]
-    {
+    for (name, content) in [
+        ("a.epub", b"no zip".as_slice()),
+        ("a.pdf", b"text".as_slice()),
+        ("a.jpg", b"\xff\xd8\xff"),
+        ("a.bin", b"a\0b"),
+    ] {
         assert!(add(&place.file(name, content), &details("A")).is_err(), "{name}");
     }
     let wrong = |change: fn(&mut Details)| {
@@ -326,17 +352,37 @@ fn what_is_added() {
     assert!(wrong(|d| d.place = "Portugal".into()));
     assert!(wrong(|d| d.stage = Some("good".into())));
 
-    let work = add(&book, &details("A")).unwrap();
+    let work = taken(add(&book, &details("A")).unwrap());
     library.publish().unwrap();
     assert!(library.publish().is_err(), "nothing new");
     // The same again corrects it, and what is known for another country stays beside it.
     let corrected = Details { rights: "CC-BY-4.0".into(), place: "PT".into(), ..details("A, corrected") };
-    assert_eq!(add(&book, &corrected).unwrap().id, work.id);
+    assert_eq!(taken(add(&book, &corrected).unwrap()).id, work.id);
     assert_eq!(library.publish().unwrap(), (2, 1));
     let entry = library.list().unwrap().0.remove(0).entries.remove(0);
     assert_eq!((entry.title.as_str(), entry.changed), ("A, corrected", 1));
     let since: Vec<_> = entry.rights.iter().map(|r| (r.place.as_str(), r.status.as_str(), r.since)).collect();
     assert_eq!(since, [("*", "public-domain", Some(1)), ("PT", "licence", Some(2))]);
+}
+
+#[test]
+fn books_keep_the_profile() {
+    let place = Place::new();
+    let library = place.library("library");
+    library.commit(library.init("Test").unwrap()).unwrap();
+    let (good, bad) = (place.file("good.epub", &epub("<img src=\"#\"/>")), place.file("bad.epub", &epub("<script/>")));
+    let before = fs::read(&good).unwrap();
+    // One bad book keeps out the whole work, and nothing of it is left.
+    let Added::Refused(books) = library.add(&[good.clone(), bad], &details("A")).unwrap() else { panic!() };
+    assert_eq!(books.len(), 1);
+    assert_eq!((books[0].0.as_str(), books[0].1.refused.len()), ("bad.epub", 1));
+    assert!(library.list().unwrap().1.is_empty());
+    assert_eq!(files(&place.0.join("library/neforgeso/v0/bytes"), 0), Vec::<PathBuf>::new());
+
+    let Added::Taken(_, books) = library.add(std::slice::from_ref(&good), &details("A")).unwrap() else { panic!() };
+    assert_eq!(books[0].1.hints.len(), 1, "a picture without a description");
+    assert_eq!(library.publish().unwrap(), (1, 1));
+    assert_eq!(fs::read(&good).unwrap(), before);
 }
 
 #[test]

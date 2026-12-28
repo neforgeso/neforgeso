@@ -9,6 +9,7 @@ replaces lost copies.
 neforgeso is at its beginning: there is no release yet. A first draft describes
 [the protocol between nodes](docs/protocol.md), and a first program, `nefo`, does the part of it that needs no network: it keeps a
 signed catalogue with its works on one device, copies both to a stick, and takes them over and repairs them from there.
+Books in EPUB have to keep [a strict profile](docs/epub.md): nothing in them runs, and nothing is loaded from elsewhere.
 The idea and the plan are in the [whitepaper](https://github.com/neforgeso/whitepaper).
 The documentation is at [neforgeso.dev](https://neforgeso.dev).
 

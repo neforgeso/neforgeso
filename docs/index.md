@@ -9,4 +9,4 @@ nav_order: 1
 
 <!-- OPEN: what it is, for whom, how to install it. -->
 neforgeso is at its beginning: there is nothing to install yet. A first draft describes
-[the protocol between nodes](protocol.md).
+[the protocol between nodes](protocol.md), and [books in EPUB](epub.md) have to keep a strict profile.

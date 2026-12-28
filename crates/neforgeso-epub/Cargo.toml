@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "neforgeso-epub"
+description = "Checks books in EPUB against neforgeso's strict profile: nothing that runs, nothing from elsewhere"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+kernoid-codec = { workspace = true, features = ["idna", "percent", "zip"] }
+kernoid-markup = { workspace = true, features = ["xml"] }
+
+[lints]
+workspace = true

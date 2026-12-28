@@ -16,9 +16,13 @@ kernoid-core.workspace = true
 kernoid-crypt = { workspace = true, features = ["keystore"] }
 kernoid-runtime = { workspace = true, features = ["error"] }
 neforgeso-core.workspace = true
+neforgeso-epub.workspace = true
 neforgeso-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+kernoid-codec = { workspace = true, features = ["zip"] }
 
 [lints]
 workspace = true
