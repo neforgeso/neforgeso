@@ -99,6 +99,9 @@ commands! {
             /// The key is lost or stolen from here: change it with the recovery code alone.
             #[arg(long)]
             emergency: bool,
+            /// The number of the last state that is right, if a thief has signed states with the key; else the newest one.
+            #[arg(long)]
+            last: Option<u64>,
             /// The id of the catalogue; else the one kept here.
             #[arg(long)]
             catalogue: Option<Sha256Hash>,
@@ -135,8 +138,9 @@ fn run(nefo: Nefo) -> Result<bool> {
     match nefo.command {
         Command::Init { name } => {
             let new = library.init(&name)?;
-            println!("The catalogue {} is made: {}", plain(&name), new.list);
+            let list = new.list;
             put_to_use(&library, new)?;
+            println!("The catalogue {} is made: {list}", plain(&name));
             Ok(true)
         }
         Command::Add { files, title, by, lang, made, rights, place, kind, stage } => {
@@ -175,6 +179,11 @@ fn run(nefo: Nefo) -> Result<bool> {
             for one in &catalogues {
                 println!("{}{}", plain(&one.name), if one.own { " (kept here)" } else { "" });
                 println!("  {}", one.list);
+                if let Some(wrong) = &one.wrong {
+                    fine = false;
+                    println!("  The catalogue is not in order: {}", plain(wrong));
+                    continue;
+                }
                 println!("  {}, {}", state(one.state), works(one.entries.len()));
                 if one.contradiction {
                     fine = false;
@@ -244,7 +253,7 @@ fn run(nefo: Nefo) -> Result<bool> {
             }
             Ok(fine && !reports.is_empty())
         }
-        Command::Key { command: Key::Change { emergency, catalogue } } => {
+        Command::Key { command: Key::Change { emergency, last, catalogue } } => {
             let code = if io::stdin().is_terminal() {
                 terminal::read_hidden("Recovery code: ")?.to_string()
             } else {
@@ -252,12 +261,17 @@ fn run(nefo: Nefo) -> Result<bool> {
                 io::stdin().take(1000).read_to_string(&mut code).context("the recovery code cannot be read")?;
                 code
             };
-            let new = library.change_key(catalogue, &code, emergency)?;
-            println!("The catalogue gets a new key. The old recovery code is of no use any more.");
-            if !new.planned {
+            let new = library.change_key(catalogue, &code, emergency, last)?;
+            let planned = new.planned;
+            put_to_use(&library, new)
+                .context("the key was NOT changed. Keep the old recovery code; the one shown here is void")?;
+            println!(
+                "The catalogue has a new key. The old recovery code is of no use to you any more: destroy it once"
+            );
+            println!("the change has reached your copies.");
+            if !planned {
                 println!("This is an emergency: if somebody still has the old key and the old code, theirs wins.");
             }
-            put_to_use(&library, new)?;
             println!("Now sign a state with it: `nefo publish`. Then bring it to the copies: `nefo copy`.");
             Ok(true)
         }
@@ -276,7 +290,7 @@ fn hints(hints: &[String]) {
 /// Shows the recovery code, and only then puts the key to use: a code nobody saw could never be shown again.
 fn put_to_use(library: &Library, new: NewKey) -> Result<()> {
     let mut out = io::stdout().lock();
-    writeln!(out, "\nRecovery code – write it down and keep it apart from this device. It is not shown again:\n")?;
+    writeln!(out, "\nNew recovery code – write it down and keep it apart from this device. It is not shown again:\n")?;
     writeln!(out, "    {}\n", new.code)?;
     writeln!(out, "Only with it can the key be changed if this device is lost or stolen.")?;
     out.flush()?;
@@ -321,7 +335,8 @@ fn report(one: &Report, copy: bool) -> bool {
         println!("  Was damaged, replaced: {}", plain(&work.title));
     }
     lacking(&one.works);
-    fine && one.works.lacking.is_empty()
+    one.notes.iter().for_each(|note| println!("  Note: {}.", plain(note)));
+    fine && one.works.lacking.is_empty() && one.notes.is_empty()
 }
 
 fn lacking(works: &Works) {
@@ -346,8 +361,14 @@ fn state(state: Option<(u64, u64)>) -> String {
     format!("state {number}, {age}")
 }
 
+/// How many characters of a title are shown in a list.
+const TITLE_SHOWN: usize = 300;
+
 fn described(entry: &neforgeso_service::Entry) -> String {
-    let mut text = plain(&entry.title);
+    let mut text = plain(&entry.title.chars().take(TITLE_SHOWN).collect::<String>());
+    if entry.title.chars().nth(TITLE_SHOWN).is_some() {
+        text.push('…');
+    }
     if !entry.by.is_empty() {
         text += &format!(" – {}", plain(&entry.by.join(", ")));
     }
@@ -362,7 +383,7 @@ fn described(entry: &neforgeso_service::Entry) -> String {
 fn plain(text: &str) -> String {
     let harmless = |c: char| {
         !c.is_control()
-            && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+            && !matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
     };
     text.chars().map(|c| if harmless(c) { c } else { '\u{fffd}' }).collect()
 }
@@ -374,6 +395,6 @@ mod tests {
     #[test]
     fn a_title_cannot_draw_on_the_terminal() {
         assert_eq!(plain("Faust – für Gäste"), "Faust – für Gäste");
-        assert_eq!(plain("a\u{1b}[2Jb\nc\u{202e}d"), "a\u{fffd}[2Jb\u{fffd}c\u{fffd}d");
+        assert_eq!(plain("a\u{1b}[2Jb\nc\u{202e}d\u{61c}"), "a\u{fffd}[2Jb\u{fffd}c\u{fffd}d\u{fffd}");
     }
 }

@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// How far ahead of the own clock a state may be dated.
-const AHEAD_MS: u64 = 24 * 60 * 60 * 1000;
+pub(crate) const AHEAD_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// A state that was taken, with its entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +67,7 @@ pub enum Outcome {
     Taken { head: Box<Head>, states: Vec<Sha256Hash> },
     /// The source has the same state.
     Same,
-    /// The source has an older state, or one that a change of key made void.
+    /// The source has an older state, or one that does not count because of a change of key.
     Behind,
     /// The source goes on from an earlier state differently. Nothing is taken; `shared` is the last state both have.
     Contradiction { other: Sha256Hash, shared: Option<Sha256Hash> },
@@ -84,7 +84,7 @@ pub struct Followed {
 type Link = (Sha256Hash, Signed, State);
 
 /// Reads a state and checks what can be told from it alone and the list's keys. Gives the place of its key.
-fn state(source: &impl Source, keys: &Keys, id: &Sha256Hash, now_ms: u64) -> Result<(Link, usize), Refused> {
+fn state(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<(Link, usize), Refused> {
     let json = source.signed(id).map_err(|e| ListError::Unreadable("state", e))?.ok_or(ListError::Missing("state"))?;
     let (signed, state) = read::<State>(&json, id)?;
     let number = state.number;
@@ -97,10 +97,11 @@ fn state(source: &impl Source, keys: &Keys, id: &Sha256Hash, now_ms: u64) -> Res
     if state.resumes.is_some() {
         return Err(Refused::Resumes(number));
     }
-    if signed.event().time.wall_ms > now_ms.saturating_add(AHEAD_MS) {
-        return Err(Refused::Future(number));
-    }
-    if state.keys.is_some_and(|named| place == 0 || named != epoch.id) {
+    let right = match &state.keys {
+        Some(named) => place > 0 && epoch.ids.contains(named),
+        None => place == 0,
+    };
+    if !right {
         return Err(Refused::Keys(number));
     }
     Ok(((*id, signed, state), place))
@@ -113,7 +114,6 @@ fn walk(
     keys: &Keys,
     tip: &Sha256Hash,
     until: Option<&Sha256Hash>,
-    now_ms: u64,
 ) -> Result<(Vec<Link>, bool), Refused> {
     let mut chain: Vec<Link> = Vec::new();
     let mut id = *tip;
@@ -133,7 +133,7 @@ fn walk(
             }
             return Ok((chain, false));
         }
-        let (link, place) = state(source, keys, &id, now_ms)?;
+        let (link, place) = state(source, keys, &id)?;
         let number = link.2.number;
         if let Some((above, key_above)) = above {
             if above != number + 1 {
@@ -157,7 +157,7 @@ fn walk(
 
 /// Where a reader stands that took the state `id`: there, or, if changes of key made it void, at the last state before it
 /// that counts; `None` for the start.
-fn standing(source: &impl Source, keys: &Keys, id: &Sha256Hash, now_ms: u64) -> Result<Option<Sha256Hash>, Refused> {
+fn standing(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Option<Sha256Hash>, Refused> {
     let mut counting: BTreeMap<usize, BTreeSet<Sha256Hash>> = BTreeMap::new();
     let mut id = *id;
     while id != keys.list() {
@@ -165,12 +165,13 @@ fn standing(source: &impl Source, keys: &Keys, id: &Sha256Hash, now_ms: u64) -> 
             source.signed(&id).map_err(|e| ListError::Unreadable("state", e))?.ok_or(ListError::Missing("state"))?;
         let (signed, state) = read::<State>(&json, &id)?;
         // A key that is not there any more was one of an emergency, beaten by a planned change.
-        let place = keys.place(signed.key());
-        if let Some(place) = place.filter(|place| verify::<State>(&signed, &keys.epochs()[*place].key).is_ok()) {
+        if let Some(place) = keys.place(signed.key()) {
+            // Damage, not a void state: going back for it would let an old copy pass as the newest.
+            verify::<State>(&signed, &keys.epochs()[place].key)?;
             let Some(next) = keys.epochs().get(place + 1) else { return Ok(Some(id)) };
             let last = next.last.expect("only the first key has none before it");
             if let Entry::Vacant(open) = counting.entry(place) {
-                let chain = if last == keys.list() { Vec::new() } else { walk(source, keys, &last, None, now_ms)?.0 };
+                let chain = if last == keys.list() { Vec::new() } else { walk(source, keys, &last, None)?.0 };
                 open.insert(chain.into_iter().map(|(id, ..)| id).collect());
             }
             if counting[&place].contains(&id) {
@@ -196,8 +197,8 @@ fn check_earlier(chain: &[Link], mut hundred: Option<Sha256Hash>) -> Result<(), 
 }
 
 /// Reads a state that was taken before, with its entries.
-pub fn head(source: &impl Source, keys: &Keys, id: &Sha256Hash, now_ms: u64) -> Result<Head, Refused> {
-    let ((id, signed, state), _) = state(source, keys, id, now_ms)?;
+pub fn head(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Head, Refused> {
+    let ((id, signed, state), _) = state(source, keys, id)?;
     let entries = Catalogue::read(source, &state.index, state.parts, state.count)
         .map_err(|e| Refused::Content(state.number, e))?;
     Ok(Head { id, signed, state, entries })
@@ -210,6 +211,23 @@ pub fn taken(source: &impl Source, id: &Sha256Hash) -> Result<Head, Refused> {
     let entries = Catalogue::read(source, &state.index, state.parts, state.count)
         .map_err(|e| Refused::Content(state.number, e))?;
     Ok(Head { id: *id, signed, state, entries })
+}
+
+/// Where a list stands whose newest state here is `tip`, with everything before it checked as a reader would who comes
+/// new – but for the date, so that its keeper can go on after a clock was wrong. `None` if no state counts.
+pub fn own(source: &impl Source, keys: &Keys, tip: &Sha256Hash) -> Result<Option<Head>, Refused> {
+    let Some(stands) = standing(source, keys, tip)? else { return Ok(None) };
+    let (chain, _) = walk(source, keys, &stands, None)?;
+    check_earlier(&chain, None)?;
+    let head = head(source, keys, &stands)?;
+    check_content(&head, None)?;
+    Ok(Some(head))
+}
+
+fn check_content(new: &Head, before: Option<&Head>) -> Result<(), Refused> {
+    let content = |e| Refused::Content(new.state.number, e);
+    new.entries.check_after(new.state.number, before.map(|b| (b.state.number, &b.entries))).map_err(content)?;
+    new.entries.check_shelves(&new.state.shelves).map_err(content)
 }
 
 /// Compares the state `tip` with the reader's own. `source` gives the objects of both sides.
@@ -226,9 +244,9 @@ pub fn follow(
     let mut base = mine.cloned();
     let mut back = None;
     if let Some(own) = mine {
-        let stands = standing(source, keys, &own.id, now_ms)?;
+        let stands = standing(source, keys, &own.id)?;
         if stands != Some(own.id) {
-            base = stands.map(|id| head(source, keys, &id, now_ms)).transpose()?;
+            base = stands.map(|id| head(source, keys, &id)).transpose()?;
             back = Some(base.clone().map(Box::new));
         }
     }
@@ -236,15 +254,15 @@ pub fn follow(
     if base.as_ref().is_some_and(|base| base.id == *tip) {
         return done(Outcome::Same);
     }
-    let (_, place) = state(source, keys, tip, now_ms)?;
-    if place + 1 < keys.epochs().len() && standing(source, keys, tip, now_ms)? != Some(*tip) {
+    let ((_, signed, new), place) = state(source, keys, tip)?;
+    if place + 1 < keys.epochs().len() && standing(source, keys, tip)? != Some(*tip) {
         return done(Outcome::Behind);
     }
-    let (chain, reached) = walk(source, keys, tip, base.as_ref().map(|base| &base.id), now_ms)?;
+    let (chain, reached) = walk(source, keys, tip, base.as_ref().map(|base| &base.id))?;
     if let Some(base) = &base
         && !reached
     {
-        let (own, _) = walk(source, keys, &base.id, None, now_ms)?;
+        let (own, _) = walk(source, keys, &base.id, None)?;
         if own.iter().any(|(id, ..)| id == tip) {
             return done(Outcome::Behind);
         }
@@ -252,10 +270,12 @@ pub fn follow(
         return done(Outcome::Contradiction { other: *tip, shared });
     }
     check_earlier(&chain, base.as_ref().and_then(Head::hundred))?;
-    let new = head(source, keys, tip, now_ms)?;
-    let content = |e| Refused::Content(new.state.number, e);
-    new.entries.check_after(new.state.number, base.as_ref().map(|b| (b.state.number, &b.entries))).map_err(content)?;
-    new.entries.check_shelves(&new.state.shelves).map_err(content)?;
+    // Only the state one would stand at: a later one repairs the date of those before it.
+    if signed.event().time.wall_ms > now_ms.saturating_add(AHEAD_MS) {
+        return Err(Refused::Future(new.number));
+    }
+    let new = head(source, keys, tip)?;
+    check_content(&new, base.as_ref())?;
     let states = chain.iter().rev().map(|(id, ..)| *id).collect();
     done(Outcome::Taken { head: Box::new(new), states })
 }

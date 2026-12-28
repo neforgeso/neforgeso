@@ -18,6 +18,11 @@ pub const DOMAIN: Domain = Domain { label: "neforgeso/crypt", scheme: "neforgeso
 /// The version of the protocol these objects are of.
 pub const VERSION: u64 = 0;
 
+/// The largest signed object that is read (protocol, 11).
+pub const SIGNED_MOST: usize = 64 << 10;
+/// The largest part or index of a list that is read (protocol, 11).
+pub const PART_MOST: usize = 16 << 20;
+
 /// Where objects come from. What it gives is checked here, never believed.
 pub trait Source {
     /// The signed object with this id, as JSON; none if it is not there.

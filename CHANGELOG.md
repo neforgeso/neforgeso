@@ -8,7 +8,17 @@ What changes from release to release, newest first. The format follows
 
 ### Added
 
-- A draft of the protocol between nodes (`docs/protocol.md`), version 0.8: Tor, direct ways through routers and private networks from the start, and the findings of two reviews and a simulation worked in, and ten gaps closed that building the first program showed. The program below speaks the part of it that needs no network.
-- `nefo`, a first program, without a network: a catalogue on one device (`init`, `add`, `publish`, `list`), copies in folders such as a stick (`copy`, `follow`), a check of every byte that finds damaged works (`check`), and a new key with the recovery code (`key change`). Early: later versions may not read its catalogues.
+- A draft of the protocol between nodes (`docs/protocol.md`), version 0.9: Tor, direct ways through routers and private networks from the start, and the findings of three reviews and a simulation worked in, and ten gaps closed that building the first program showed. New in 0.9: a change of key becomes final after 90 days, no entry gets lost when a contradiction is resolved, what a pledge covered stays covered, `states` tells of changes of key, and gateways tell nobody's address by themselves. The program below speaks the part of it that needs no network.
+- `nefo`, a first program, without a network: a catalogue on one device (`init`, `add`, `publish`, `list`), copies in folders such as a stick (`copy`, `follow`), a check of every byte that finds damaged works (`check`), and a new key with the recovery code (`key change`; `--last` leaves out states a thief has signed). Early: later versions may not read its catalogues.
 - `nefo add` checks books in EPUB against a strict profile (`docs/epub.md`): no scripts, nothing loaded from elsewhere, clean XML. It names every place that breaks a rule and changes no file.
 - Test cases for reading states of a catalogue (`crates/neforgeso-core/tests/vectors.json`), for programs written by others, too.
+
+### Fixed
+
+- After an independent review of the first program, before any release:
+  - A prepared stick could make `nefo copy` write over files elsewhere through links, or keep it waiting for ever at a pipe. Libraries with links are refused now.
+  - Whoever has only the recovery code can no longer lock out the keeper: with the key and the old code, `nefo key change` beats their change, and `nefo follow` says loudly that the key was changed elsewhere.
+  - A damaged signature, a lost list of keys or a pointer that was set back no longer lead to a second state with the same number. `nefo publish` checks everything as a reader would, before and after it signs.
+  - A clock that was wrong once no longer stops a catalogue.
+  - An interrupted copy, a damaged one, a contradiction or another damaged catalogue no longer keep the rest from being copied and mended.
+  - The profile for books in EPUB is stricter: every program has to find the same files in the archive and the same text in a chapter, whether it reads XML or HTML, and style sheets are read as browsers do. Several ways to load something from elsewhere went unnoticed before.

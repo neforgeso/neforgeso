@@ -2,8 +2,10 @@
 //! Every command and query of neforgeso. Interfaces call these and nothing below.
 //!
 //! A library is a folder: `neforgeso/v0/` as in the protocol, and beside it what only this device knows – `own.json` (the
-//! catalogue kept here), `draft.json` (works not published yet), `contradictions.json` and `lock`. Copies get only the first.
+//! catalogue kept here), `draft.json` (works not published yet), `contradictions.json`, `known.json` (since when which change
+//! of key has been followed) and `lock`. Copies get only the first.
 
+mod known;
 mod secrets;
 mod transfer;
 
@@ -22,25 +24,29 @@ use kernoid_runtime::{
     error::{Context, Error, Result},
 };
 use neforgeso_core::{
-    DOMAIN, VERSION,
-    catalogue::{Class, Right},
-    follow::{Head, taken},
-    list,
+    DOMAIN, Source, VERSION,
+    catalogue::{Catalogue, Class, Right},
+    follow::{self, Head, Outcome, taken},
+    keys::Keys,
+    list::{self, State},
     work::{File, Manifest, check_path},
 };
 use neforgeso_store::{Folder, StoreError, read_up_to, write_file};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
+use known::Known;
 pub use neforgeso_core::catalogue::Entry;
 pub use neforgeso_epub::Report as Book;
 pub use neforgeso_store::Condition;
 pub use secrets::Secrets;
 pub use transfer::{Became, Report, Work, Works};
-use transfer::{Target, condition, keep_branch, keys_in, still_contradict, transfer};
+use transfer::{Target, bring_all, condition, keep_branch, keys_in, still_contradict, transfer};
 
 /// The largest of the device's own files that is read.
 const MAX_LOCAL: u64 = 64 << 20;
+/// The longest name of a catalogue, in bytes.
+const MAX_NAME: usize = 1000;
 
 /// A library on this device. Only one program at a time opens it.
 #[derive(Debug)]
@@ -88,6 +94,8 @@ pub struct Listed {
     pub entries: Vec<Entry>,
     /// Whether two of its states, or two changes of its key, contradict each other. Then it stands still.
     pub contradiction: bool,
+    /// Why it cannot be read.
+    pub wrong: Option<String>,
 }
 
 /// A catalogue in a copy that is not in the library: its id and its name, if it can be read.
@@ -115,6 +123,15 @@ pub struct NewKey {
     keys: HybridKeys,
     signed: Signed,
     changes: Vec<Sha256Hash>,
+    /// The last state that counts with the key before.
+    last: Option<Sha256Hash>,
+}
+
+/// Works waiting for the next state, and the catalogue they are for.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Draft {
+    list: Sha256Hash,
+    entries: Vec<Entry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -159,8 +176,24 @@ impl Library {
         Ok(write_file(&self.home.join(name), &to_canonical_vec(value)?)?)
     }
 
+    /// The works waiting to be published in the own catalogue. What already stands there is left out: a program that was
+    /// stopped while it published may have left it.
     fn draft(&self) -> Result<Vec<Entry>> {
-        Ok(self.local("draft.json")?.unwrap_or_default())
+        let Some(own) = self.local::<Sha256Hash>("own.json")? else { return Ok(Vec::new()) };
+        let Some(draft) = self.local::<Draft>("draft.json")?.filter(|draft| draft.list == own) else {
+            return Ok(Vec::new());
+        };
+        let mut entries = draft.entries;
+        if let Ok(Some(head)) = self.head(&own) {
+            let mut renewed = Catalogue { entries: entries.iter().map(|entry| (entry.work, entry.clone())).collect() };
+            renewed.renew(head.state.number + 1, Some(&head.entries));
+            entries.retain(|entry| head.entries.entries.get(&entry.work) != renewed.entries.get(&entry.work));
+        }
+        Ok(entries)
+    }
+
+    fn set_draft(&self, list: Sha256Hash, entries: Vec<Entry>) -> Result<()> {
+        self.set_local("draft.json", &Draft { list, entries })
     }
 
     fn head(&self, list: &Sha256Hash) -> Result<Option<Head>> {
@@ -168,11 +201,47 @@ impl Library {
         Ok(Some(taken(&self.folder, &id).context("the own copy of the catalogue is damaged")?))
     }
 
+    fn known(&self, list: &Sha256Hash) -> Result<Known> {
+        let mut all: BTreeMap<Sha256Hash, Known> = self.local("known.json")?.unwrap_or_default();
+        Ok(all.remove(list).unwrap_or_default())
+    }
+
+    fn set_known(&self, list: &Sha256Hash, known: Known) -> Result<()> {
+        let mut all: BTreeMap<Sha256Hash, Known> = self.local("known.json")?.unwrap_or_default();
+        if all.get(list) == Some(&known) {
+            return Ok(());
+        }
+        all.insert(*list, known);
+        self.set_local("known.json", &all)
+    }
+
+    /// Notes the state the library has now, if it is the newest of its key.
+    fn note_tip(&self, list: &Sha256Hash, known: &mut Known) {
+        let state = self.folder.state(list).ok().flatten();
+        if let Some(id) = state
+            && let Ok(Some(json)) = self.folder.signed(&id)
+            && let Ok((signed, state)) = list::read::<State>(&json, &id)
+        {
+            known.took(*signed.key(), state.number, id);
+        }
+    }
+
+    fn keys(&self, list: &Sha256Hash) -> Result<(Signed, String, Keys)> {
+        let known = self.known(list)?;
+        // A list of names that is damaged does no harm if this device remembers them.
+        let named = match self.folder.keys(list) {
+            Err(e) if known.changes.is_empty() => return Err(e.into()),
+            named => named.unwrap_or_default(),
+        };
+        keys_in(&self.folder, list, named, &known)
+    }
+
     /// The contradictions of a list that no change of key has settled, those included that `copy` knows.
     fn contradictions(&self, list: &Sha256Hash, copy: &Folder) -> Result<Vec<Contradiction>> {
-        let mut known: Vec<Contradiction> = self.local("contradictions.json")?.unwrap_or_default();
-        known.retain(|one| one.list == *list && still_contradict(copy, &self.folder, list, &one.other, now_ms()));
-        Ok(known)
+        let mut all: Vec<Contradiction> = self.local("contradictions.json")?.unwrap_or_default();
+        let known = self.known(list)?;
+        all.retain(|one| one.list == *list && still_contradict(copy, &self.folder, list, &one.other, &known, now_ms()));
+        Ok(all)
     }
 
     fn remember(&self, contradiction: Contradiction) -> Result<()> {
@@ -187,46 +256,140 @@ impl Library {
     /// Makes a catalogue. It is there after [`Library::commit`].
     pub fn init(&self, name: &str) -> Result<NewKey> {
         ensure!(!name.trim().is_empty(), "the catalogue needs a name");
+        ensure!(name.len() <= MAX_NAME, "the name is too long");
         if let Some(own) = self.local::<Sha256Hash>("own.json")? {
             bail!("a catalogue is already kept here: {own}");
         }
         let (keys, code) = (HybridKeys::generate(DOMAIN), RecoveryCode::generate());
         let recovery = HybridKeys::from_seed(DOMAIN, code.0);
         let signed = list::found(&keys, recovery.verifying(), name.trim(), now_ms());
-        Ok(NewKey { code, list: signed.id(), planned: true, keys, signed, changes: vec![] })
+        Ok(NewKey { code, list: signed.id(), planned: true, keys, signed, changes: vec![], last: None })
     }
 
     /// Changes the key of a catalogue with its recovery code – the one kept here, or `list`, which then is. If the key
     /// is not on this device, only `emergency` allows it: such a change is void if the keeper makes one with both keys.
-    pub fn change_key(&self, list: Option<Sha256Hash>, code: &str, emergency: bool) -> Result<NewKey> {
+    ///
+    /// The code may also be one that somebody else has used meanwhile. With the key of that time, which only the keeper
+    /// has, the change made here beats theirs. `last` is the number of the last state that is right, if a thief has signed
+    /// some with the stolen key; else it is the newest one of the key.
+    pub fn change_key(
+        &self,
+        list: Option<Sha256Hash>,
+        code: &str,
+        emergency: bool,
+        last: Option<u64>,
+    ) -> Result<NewKey> {
+        let own = self.local::<Sha256Hash>("own.json")?;
         let list = list.map_or_else(|| self.own(), Ok)?;
-        let code: RecoveryCode = code.trim().parse().map_err(|_| Error::msg("this is not a recovery code"))?;
-        let (_, _, keys) = keys_in(&self.folder, &list)?;
-        ensure!(keys.disputed.is_empty(), "two changes of key contradict each other; the list stands still");
-        let recovery = HybridKeys::from_seed(DOMAIN, code.0);
-        ensure!(recovery.verifying().id() == keys.newest().recovery, "this is not the recovery code of this catalogue");
-        let current = self.secrets.get(&keys.newest().key.id())?;
         ensure!(
-            current.is_some() || emergency,
-            "the catalogue's key is not on this device. Change it where it is, or, if it is lost, with --emergency"
+            own.is_none_or(|own| own == list),
+            "another catalogue is kept here: use a library of its own for this one"
         );
-        let head = self.head(&list)?;
+        let code: RecoveryCode = code.trim().parse().map_err(|_| Error::msg("this is not a recovery code"))?;
+        let (_, _, keys) = self.keys(&list)?;
+        let recovery = HybridKeys::from_seed(DOMAIN, code.0);
+        let epochs = keys.epochs();
+        let at = epochs.iter().rposition(|epoch| epoch.recovery == recovery.verifying().id());
+        let at = at.context("this is not a recovery code of this catalogue")?;
+        let (epoch, newest) = (&epochs[at], at + 1 == epochs.len());
+        let current = self.secrets.get(&epoch.key.id())?;
+        if newest {
+            ensure!(
+                current.is_some() || emergency,
+                "the catalogue's key is not on this device. Change it where it is, or, if it is lost, with --emergency"
+            );
+        } else {
+            ensure!(
+                current.is_some() && !epochs[at + 1].planned,
+                "this recovery code is not in use any more: the key was changed with it"
+            );
+        }
+
+        let mut known = self.known(&list)?;
+        self.note_tip(&list, &mut known);
+        let tip = known.tips.get(&epoch.key.id()).map(|(_, id)| *id);
+        let last = match last {
+            Some(number) => {
+                let tip = tip.or(epoch.last).with_context(|| format!("there is no state {number}"))?;
+                Some(self.state_before(&list, tip, number)?)
+            }
+            None => tip,
+        };
+        if let Some(last) = &last {
+            taken(&self.folder, last).context("the last state that counts with the key is damaged here")?;
+        }
         let (new, code) = (HybridKeys::generate(DOMAIN), RecoveryCode::generate());
         let next = HybridKeys::from_seed(DOMAIN, code.0);
         let pair = (new.verifying(), next.verifying());
-        let signed = list::change_key(&keys, &recovery, current.as_ref(), pair, head.as_ref(), now_ms());
-        let mut changes: Vec<Sha256Hash> = keys.epochs()[1..].iter().map(|epoch| epoch.id).collect();
+        let signed = list::change_key(list, epoch, &recovery, current.as_ref(), pair, last, now_ms());
+        let mut changes: Vec<Sha256Hash> = epochs[1..=at].iter().flat_map(|epoch| epoch.ids.clone()).collect();
         changes.push(signed.id());
-        Ok(NewKey { code, list, planned: current.is_some(), keys: new, signed, changes })
+
+        // Tried as a reader would, before anybody relies on it.
+        let with = Changed { folder: &self.folder, signed: &signed };
+        let named = keys.changes().into_iter().chain([signed.id()]);
+        let (_, _, after) = keys_in(&with, &list, named, &known)?;
+        ensure!(after.disputed.is_empty(), "two changes of key contradict each other; the list stands still");
+        ensure!(
+            after.newest().id == signed.id(),
+            "somebody else's change of key has been followed here for 90 days and is final. Begin a new catalogue"
+        );
+        let last = last.or(epoch.last).filter(|last| *last != list);
+        Ok(NewKey { code, list, planned: current.is_some(), keys: new, signed, changes, last })
     }
 
-    /// Puts a new key to use.
+    /// The state with this number, going back from `tip`.
+    fn state_before(&self, list: &Sha256Hash, tip: Sha256Hash, number: u64) -> Result<Sha256Hash> {
+        let mut id = tip;
+        while id != *list {
+            let json = self.folder.signed(&id).map_err(Error::msg)?.with_context(|| format!("{id} is missing"))?;
+            let state = list::read::<State>(&json, &id)?.1;
+            if state.number == number {
+                return Ok(id);
+            }
+            id = state.previous;
+        }
+        bail!("there is no state {number}")
+    }
+
+    /// Puts a new key to use. If this fails, nothing has changed, and the new recovery code is void.
     pub fn commit(&self, new: NewKey) -> Result<()> {
         // The key first: a key nothing names does no harm, a name without its key would.
         self.secrets.set(&new.keys)?;
         self.folder.put_signed(&new.signed)?;
+        let founded = new.changes.is_empty();
+        let mut known = self.known(&new.list)?;
+        self.note_tip(&new.list, &mut known);
+        if founded {
+            self.folder.set_keys(&new.list, &new.changes)?;
+            return self.set_local("own.json", &new.list);
+        }
+        if self.local::<Sha256Hash>("own.json")?.is_none() {
+            self.set_local("own.json", &new.list)?;
+        }
+        self.set_known(&new.list, known)?;
         self.folder.set_keys(&new.list, &new.changes)?;
-        self.set_local("own.json", &new.list)
+        // The change counts from here on. What follows is worked out again by the next command if it fails.
+        if self.folder.state(&new.list).ok().flatten() != new.last {
+            let _ = self.folder.set_state(&new.list, new.last.as_ref());
+        }
+        let _ = self.settle(&new.list, None);
+        Ok(())
+    }
+
+    /// Notes which changes of key count, and the newest states. `keys` are those just seen together with another copy.
+    fn settle(&self, list: &Sha256Hash, heard: Option<&Keys>) -> Result<()> {
+        let mut known = self.known(list)?;
+        self.note_tip(list, &mut known);
+        match heard {
+            Some(keys) => known.note(keys, true, now_ms()),
+            None => {
+                // Not `self.keys`: a change that was beaten is still remembered and must not be missed.
+                let keys = self.keys(list)?.2;
+                known.note(&keys, false, now_ms());
+            }
+        }
+        self.set_known(list, known)
     }
 
     /// Takes files as one work into the library and notes it for the next state. The same files again correct what is said
@@ -307,27 +470,34 @@ impl Library {
             rights,
             more: before.map(|entry| entry.more).unwrap_or_default(),
         };
+        entry.check().map_err(Error::msg)?;
         let added = Work::of(&entry);
         draft.retain(|entry| entry.work != work);
         draft.push(entry);
-        self.set_local("draft.json", &draft)?;
+        self.set_draft(own, draft)?;
         books.retain(|_, (_, book)| !book.hints.is_empty());
         Ok(Added::Taken(added, books.into_iter().map(|(name, (_, book))| (name, book)).collect()))
     }
 
-    /// Signs a new state with what was added since the last one.
+    /// Signs a new state with what was added since the last one. Before and after, everything is checked as a reader would.
     pub fn publish(&self) -> Result<(u64, usize)> {
+        const HEAL: &str = "the catalogue here is not in order. `nefo follow` with a good copy heals it";
         let own = self.own()?;
-        let (founding, _, keys) = keys_in(&self.folder, &own)?;
+        let (founding, _, keys) = self.keys(&own)?;
         ensure!(keys.disputed.is_empty(), "two changes of key contradict each other; the list stands still");
         ensure!(
             self.contradictions(&own, &self.folder)?.is_empty(),
             "two states of the catalogue contradict each other. If somebody has the key, change it: `nefo key change`"
         );
-        let head = self.head(&own)?;
-        let draft = self.draft()?;
+        let head = match self.folder.state(&own).context(HEAL)? {
+            Some(tip) => follow::own(&self.folder, &keys, &tip).context(HEAL)?,
+            None => None,
+        };
+        let known = self.known(&own)?;
+        let tip = known.tips.get(&keys.newest().key.id());
+        ensure!(tip.is_none_or(|(number, _)| head.as_ref().is_some_and(|head| head.state.number >= *number)), "{HEAL}");
         let mut entries = head.as_ref().map(|head| head.entries.clone()).unwrap_or_default();
-        entries.entries.extend(draft.into_iter().map(|entry| (entry.work, entry)));
+        entries.entries.extend(self.draft()?.into_iter().map(|entry| (entry.work, entry)));
         let new_key = head.as_ref().is_some_and(|head| *head.signed.key() != keys.newest().key.id());
         let same = head.as_ref().is_some_and(|head| {
             let mut renewed = entries.clone();
@@ -337,18 +507,24 @@ impl Library {
         ensure!(!entries.entries.is_empty(), "there is nothing to publish yet: `nefo add` takes works in");
         ensure!(new_key || !same, "there is nothing new to publish");
         let signer = self.secrets.get(&keys.newest().key.id())?;
-        let signer = signer.context("the catalogue's key is not on this device")?;
+        let signer = signer.context(
+            "the catalogue's key is not on this device. If you did not change it yourself, somebody has your recovery code: \
+             `nefo key change` with your own code makes a new key that beats theirs",
+        )?;
         let published = list::publish(&signer, &keys, &founding, head.as_ref(), entries, now_ms());
-        let (state, content) = (&published.head.state, &published.head.entries);
-        let before = head.as_ref().map(|head| (head.state.number, &head.entries));
-        content.check_after(state.number, before).context("readers would refuse this state")?;
         for bytes in published.parts.parts.iter().chain([&published.parts.index]) {
             self.folder.put_bytes(bytes)?;
         }
         self.folder.put_signed(&published.signed)?;
-        self.folder.set_state(&own, Some(&published.head.id))?;
-        self.set_local("draft.json", &Vec::<Entry>::new())?;
-        Ok((state.number, content.entries.len()))
+        let id = published.head.id;
+        let followed = follow::follow(&self.folder, &keys, head.as_ref(), &id, now_ms());
+        let followed = followed.context("readers would refuse this state")?;
+        ensure!(matches!(followed.outcome, Outcome::Taken { .. }), "readers would not take this state");
+        self.folder.set_keys(&own, &keys.changes())?;
+        self.folder.set_state(&own, Some(&id))?;
+        self.settle(&own, None)?;
+        self.set_draft(own, Vec::new())?;
+        Ok((published.head.state.number, published.head.entries.entries.len()))
     }
 
     /// The catalogues in the library, and the works waiting to be published.
@@ -356,16 +532,29 @@ impl Library {
         let own: Option<Sha256Hash> = self.local("own.json")?;
         let mut listed = Vec::new();
         for list in self.folder.lists()? {
-            let (_, name, keys) = keys_in(&self.folder, &list)?;
-            let head = self.head(&list)?;
-            listed.push(Listed {
+            let mut one = Listed {
                 list,
-                name,
+                name: String::new(),
                 own: own == Some(list),
-                state: head.as_ref().map(|head| (head.state.number, head.signed.event().time.wall_ms)),
-                contradiction: !keys.disputed.is_empty() || !self.contradictions(&list, &self.folder)?.is_empty(),
-                entries: head.map(|head| head.entries.entries.into_values().collect()).unwrap_or_default(),
-            });
+                state: None,
+                entries: Vec::new(),
+                contradiction: false,
+                wrong: None,
+            };
+            let mut look = || -> Result<()> {
+                let (_, name, keys) = self.keys(&list)?;
+                one.name = name;
+                one.contradiction = !keys.disputed.is_empty() || !self.contradictions(&list, &self.folder)?.is_empty();
+                if let Some(head) = self.head(&list)? {
+                    one.state = Some((head.state.number, head.signed.event().time.wall_ms));
+                    one.entries = head.entries.entries.into_values().collect();
+                }
+                Ok(())
+            };
+            if let Err(e) = look() {
+                one.wrong = Some(format!("{e:#}"));
+            }
+            listed.push(one);
         }
         Ok((listed, self.draft()?))
     }
@@ -375,7 +564,8 @@ impl Library {
         let folder = copy.map_or_else(|| Ok(self.folder.clone()), Folder::open)?;
         let mut checked = Vec::new();
         for list in folder.lists()? {
-            checked.push(check_list(&folder, &list));
+            let known = if copy.is_none() { self.known(&list)? } else { Known::default() };
+            checked.push(check_list(&folder, &list, &known));
         }
         let mut draft = Works::default();
         if copy.is_none() {
@@ -399,13 +589,7 @@ impl Library {
         copy.tidy()?;
         let mut reports = Vec::new();
         for list in lists {
-            let theirs = copy.state(&list).ok().flatten();
-            let report = transfer(&self.folder, &copy, &list, Target::Copy, now_ms())?;
-            if let (Became::Contradiction { shared, .. }, Some(other)) = (&report.became, theirs) {
-                keep_branch(&copy, &self.folder, &list, &other)?;
-                self.remember(Contradiction { list, other, shared: *shared })?;
-            }
-            reports.push(report);
+            reports.push(self.copy_one(&copy, &list).unwrap_or_else(|e| self.failed(&list, &e)));
         }
         Ok(reports)
     }
@@ -423,37 +607,97 @@ impl Library {
         let (mut reports, mut unknown) = (Vec::new(), Vec::new());
         for list in there {
             if !known.contains(&list) && new != Some(list) {
-                unknown.push((list, keys_in(&copy, &list).map(|(_, name, _)| name)));
+                let read = copy.keys(&list).map_err(Error::from);
+                let read = read.and_then(|named| keys_in(&copy, &list, named, &Known::default()));
+                unknown.push((list, read.map(|(_, name, _)| name)));
                 continue;
             }
             reports.push(match self.follow_one(&copy, &list) {
                 Ok(report) => report,
-                Err(e) => Report {
-                    list,
-                    name: keys_in(&self.folder, &list).map(|(_, name, _)| name).unwrap_or_default(),
-                    state: None,
-                    became: Became::Refused(format!("{e:#}")),
-                    taken_back: false,
-                    works: Works::default(),
-                },
+                Err(e) => self.failed(&list, &e),
             });
         }
         Ok((reports, unknown))
     }
 
-    fn follow_one(&self, copy: &Folder, list: &Sha256Hash) -> Result<Report> {
-        if let Some(one) = self.contradictions(list, copy)?.first() {
-            let (_, name, _) = keys_in(&self.folder, list)?;
-            let became = Became::Contradiction { other: one.other, shared: one.shared };
-            let state = self.head(list)?.map(|head| (head.state.number, head.signed.event().time.wall_ms));
-            return Ok(Report { list: *list, name, state, became, taken_back: false, works: Works::default() });
+    /// What is said of a catalogue that could not be brought over. The others go on.
+    fn failed(&self, list: &Sha256Hash, why: &Error) -> Report {
+        Report {
+            list: *list,
+            name: self.keys(list).map(|(_, name, _)| name).unwrap_or_default(),
+            state: None,
+            became: Became::Refused(format!("{why:#}")),
+            taken_back: false,
+            works: Works::default(),
+            notes: Vec::new(),
         }
-        let report = transfer(copy, &self.folder, list, Target::Own, now_ms())?;
-        if let Became::Contradiction { other, shared } = report.became {
-            keep_branch(copy, &self.folder, list, &other)?;
-            self.remember(Contradiction { list: *list, other, shared })?;
+    }
+
+    fn copy_one(&self, copy: &Folder, list: &Sha256Hash) -> Result<Report> {
+        let theirs = copy.state(list).ok().flatten();
+        let known = self.known(list)?;
+        let (report, keys) = transfer(&self.folder, copy, list, Target::Copy, &known, now_ms())?;
+        if let (Became::Contradiction { shared, .. }, Some(other)) = (&report.became, theirs) {
+            keep_branch(copy, &self.folder, list, &other, &known)?;
+            self.remember(Contradiction { list: *list, other, shared: *shared })?;
+        }
+        // A copy that had the catalogue before may have known of another change of key.
+        if theirs.is_some() && keys.disputed.is_empty() && matches!(report.became, Became::Newer(_) | Became::Same) {
+            self.settle(list, Some(&keys))?;
         }
         Ok(report)
+    }
+
+    fn follow_one(&self, copy: &Folder, list: &Sha256Hash) -> Result<Report> {
+        if let Some(one) = self.contradictions(list, copy)?.first() {
+            let name = self.keys(list)?.1;
+            let became = Became::Contradiction { other: one.other, shared: one.shared };
+            let head = self.head(list)?;
+            // What was taken before stands in both branches, or will be needed to compare them: it is mended.
+            let works = bring_all(copy, &self.folder, head.as_ref())?;
+            let state = head.map(|head| (head.state.number, head.signed.event().time.wall_ms));
+            return Ok(Report { list: *list, name, state, became, taken_back: false, works, notes: Vec::new() });
+        }
+        let mut known = self.known(list)?;
+        self.note_tip(list, &mut known);
+        self.set_known(list, known.clone())?;
+        let (mut report, keys) = transfer(copy, &self.folder, list, Target::Own, &known, now_ms())?;
+        match report.became {
+            Became::Contradiction { other, shared } => {
+                keep_branch(copy, &self.folder, list, &other, &known)?;
+                self.remember(Contradiction { list: *list, other, shared })?;
+            }
+            Became::Newer(_) | Became::Same => self.settle(list, Some(&keys))?,
+            // An old copy says nothing about whether a change of key still stands.
+            Became::Behind => self.settle(list, None)?,
+            Became::Unfinished | Became::Refused(_) => {}
+        }
+        let own = self.local::<Sha256Hash>("own.json")? == Some(*list);
+        if own && matches!(self.secrets.get(&keys.newest().key.id()), Ok(None)) {
+            report.notes.push(
+                "THE KEY OF YOUR CATALOGUE WAS CHANGED, AND NOT ON THIS DEVICE. If it was not you, somebody has your recovery \
+                 code. `nefo key change` with your own code makes a new key that beats theirs – but only soon: after 90 days \
+                 readers do not go back any more"
+                    .into(),
+            );
+        }
+        Ok(report)
+    }
+}
+
+/// The folder, and a change of key that is not in it yet.
+struct Changed<'a> {
+    folder: &'a Folder,
+    signed: &'a Signed,
+}
+
+impl Source for Changed<'_> {
+    fn signed(&self, id: &Sha256Hash) -> Result<Option<Vec<u8>>, String> {
+        if *id == self.signed.id() { Ok(Some(self.signed.to_canonical())) } else { self.folder.signed(id) }
+    }
+
+    fn bytes(&self, hash: &Sha256Hash) -> Result<Option<Vec<u8>>, String> {
+        self.folder.bytes(hash)
     }
 }
 
@@ -466,21 +710,26 @@ fn check_works<'a>(folder: &Folder, entries: impl Iterator<Item = &'a Entry>, wo
     }
 }
 
-fn check_list(folder: &Folder, list: &Sha256Hash) -> Checked {
+fn check_list(folder: &Folder, list: &Sha256Hash, known: &Known) -> Checked {
     let mut checked = Checked { list: *list, name: String::new(), state: None, wrong: None, works: Works::default() };
     let mut look = || -> Result<()> {
-        let (_, name, keys) = keys_in(folder, list)?;
+        let (_, name, keys) = keys_in(folder, list, folder.keys(list)?, known)?;
         checked.name = name;
         let Some(tip) = folder.state(list)? else {
             return Err(Error::msg("no state: nothing is published yet, or a copy did not get to its end"));
         };
         // From the start, so that every state is read.
-        let followed = neforgeso_core::follow::follow(folder, &keys, None, &tip, now_ms())?;
-        let neforgeso_core::follow::Outcome::Taken { head, .. } = followed.outcome else {
+        let followed = follow::follow(folder, &keys, None, &tip, now_ms())?;
+        let Outcome::Taken { head, .. } = followed.outcome else {
             return Err(Error::msg("a change of key made the state void"));
         };
         checked.state = Some((head.state.number, head.signed.event().time.wall_ms));
         check_works(folder, head.entries.entries.values(), &mut checked.works);
+        // Whoever has to go back to one of these needs its entries.
+        for last in keys.epochs().iter().filter_map(|epoch| epoch.last).filter(|last| last != list) {
+            taken(folder, &last).context("a state that a change of key names")?;
+        }
+        ensure!(keys.missing.is_empty(), "a change of key is missing or damaged: {}", keys.missing[0]);
         Ok(())
     };
     if let Err(e) = look() {

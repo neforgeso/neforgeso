@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What a reader takes over and what it refuses, played through with a keeper, a thief and a stale copy.
 
-use std::{collections::BTreeMap, fs};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+};
 
 use kernoid_core::{
     Sha256Hash,
@@ -14,7 +17,7 @@ use kernoid_crypt::{
 use neforgeso_core::{
     Source,
     catalogue::{Catalogue, Class, ContentError, Entry, Right},
-    follow::{Followed, Head, Outcome, Refused, follow},
+    follow::{Followed, Head, Outcome, Refused, follow, own},
     keys::Keys,
     list::{ListError, Published, State, change_key, found, publish},
 };
@@ -82,7 +85,13 @@ impl World {
     }
 
     fn keys(&self) -> Keys {
-        Keys::read(&self.all, &self.founding.id(), &self.changes).unwrap().2
+        self.keys_final(&[])
+    }
+
+    /// The keys for a reader for whom these changes are final.
+    fn keys_final(&self, finals: &[Sha256Hash]) -> Keys {
+        let finals = finals.iter().copied().collect();
+        Keys::read(&self.all, &self.founding.id(), &self.changes, &finals).unwrap().2
     }
 
     fn keep(&mut self, published: Published) -> Head {
@@ -141,9 +150,25 @@ impl World {
         let (new, next) = (keys(new), keys(next));
         let current = current.map(keys);
         let pair = (new.verifying(), next.verifying());
-        let id = self.all.keep(&change_key(after, &keys(recovery), current.as_ref(), pair, last, NOW));
+        let id = self.all.keep(&change_key(
+            after.list(),
+            after.newest(),
+            &keys(recovery),
+            current.as_ref(),
+            pair,
+            last.map(|head| head.id),
+            NOW,
+        ));
         self.changes.push(id);
         id
+    }
+
+    /// The change from the seeds 1 and 2 to 3 and 4, signed at another time.
+    fn keep_change(&mut self, after: &Keys, now: u64, last: Option<&Head>) -> Sha256Hash {
+        let (new, next) = (keys(3), keys(4));
+        let pair = (new.verifying(), next.verifying());
+        let last = last.map(|head| head.id);
+        self.all.keep(&change_key(after.list(), after.newest(), &keys(2), Some(&keys(1)), pair, last, now))
     }
 
     fn follow(&self, mine: Option<&Head>, tip: &Sha256Hash) -> Result<Followed, Refused> {
@@ -252,7 +277,8 @@ fn wrong_entries_are_refused() {
     }
 
     let mut other_class = two.entries.clone();
-    other_class.entries.get_mut(&a).unwrap().class = Class::Large;
+    let large = other_class.entries.get_mut(&a).unwrap();
+    (large.class, large.size) = (Class::Large, (64 << 20) + 1);
     assert_eq!(refused(&mut w, &other_class), Some(ContentError::Backdated(a)));
     other_class.entries.get_mut(&a).unwrap().changed = 3;
     assert_eq!(refused(&mut w, &other_class), None);
@@ -263,7 +289,7 @@ fn wrong_entries_are_refused() {
         let mut three = works(&["a", "b"]);
         three.renew(2, None);
         let old = w.forge(1, &one, &three, |_| ());
-        let old = neforgeso_core::follow::head(&w.all, &w.keys(), &old, NOW).unwrap();
+        let old = neforgeso_core::follow::head(&w.all, &w.keys(), &old).unwrap();
         let entry = three.entries.get_mut(&b).unwrap();
         (entry.changed, entry.rights[0].since) = (changed, Some(since));
         let lowered = w.forge(1, &old, &three, |_| ());
@@ -289,7 +315,7 @@ fn a_fault_can_be_repaired() {
     gone.entries.remove(&entry("a").work);
     let two = w.forge(1, &one, &gone, |_| ());
     assert!(w.follow(Some(&one), &two).is_err());
-    let faulty = neforgeso_core::follow::head(&w.all, &w.keys(), &two, NOW).unwrap();
+    let faulty = neforgeso_core::follow::head(&w.all, &w.keys(), &two).unwrap();
     let three = w.forge(1, &faulty, &one.entries, |_| ());
     assert_eq!(w.take(Some(&one), &three).state.number, 3);
 }
@@ -314,7 +340,7 @@ fn a_second_branch_is_a_contradiction() {
 fn a_planned_change_of_key() {
     let mut w = World::new();
     let one = w.publish(1, None, &["a"]);
-    w.change(2, Some(1), 3, 4, Some(&one));
+    let change = w.change(2, Some(1), 3, 4, Some(&one));
     let two = w.publish(3, Some(&one), &["a", "b"]);
     assert_eq!(w.take(Some(&one), &two.id), two);
     assert_eq!(w.take(None, &two.id), two);
@@ -325,8 +351,13 @@ fn a_planned_change_of_key() {
     let after = w.forge(1, &two, &two.entries.clone(), |s| s.keys = None);
     assert_eq!(w.follow(Some(&two), &after).unwrap().outcome, Outcome::Behind);
     // The new key cannot go back behind it either.
-    let before = w.forge(3, &one, &works(&[]), |s| (s.number, s.previous) = (1, s.list));
+    let before = w.forge(3, &one, &works(&[]), |s| {
+        (s.number, s.previous, s.keys) = (1, s.list, Some(change));
+    });
     assert_eq!(w.follow(None, &before), Err(Refused::KeyOrder(1)));
+    // Each state of the new key names the change.
+    let silent = w.forge(3, &two, &two.entries.clone(), |s| s.keys = None);
+    assert_eq!(w.follow(Some(&two), &silent), Err(Refused::Keys(3)));
 }
 
 #[test]
@@ -402,6 +433,128 @@ fn many_entries_lie_in_several_parts() {
     assert_eq!(w.take(None, &head.id), head);
 }
 
+/// An old pair of keys, found years later, must not take over the list of those who have long followed the change.
+#[test]
+fn a_change_becomes_final() {
+    for planned in [None, Some(1)] {
+        let mut w = World::new();
+        let one = w.publish(1, None, &["a"]);
+        let start = w.keys();
+        let change = w.change_after(&start, 2, planned, 3, 4, Some(&one));
+        let two = w.publish(3, Some(&one), &["a", "b"]);
+        let found = w.change_after(&start, 2, Some(1), 7, 8, None);
+        // Whoever has no memory: the planned one wins, or the list stands still.
+        assert_eq!(w.keys().newest().id == found, planned.is_none());
+        assert_eq!(w.keys().disputed.len(), if planned.is_none() { 0 } else { 2 });
+        let keys = w.keys_final(&[change]);
+        assert_eq!((keys.newest().id, &keys.disputed, &keys.late), (change, &vec![], &vec![found]));
+        assert_eq!(follow(&w.all, &keys, Some(&two), &two.id, NOW).unwrap().outcome, Outcome::Same);
+    }
+    // An emergency beside a planned change changes nothing and is not worth a word.
+    let mut w = World::new();
+    let start = w.keys();
+    let change = w.change_after(&start, 2, Some(1), 3, 4, None);
+    w.change_after(&start, 2, None, 7, 8, None);
+    assert_eq!(w.keys_final(&[change]).late, vec![]);
+}
+
+#[test]
+fn the_same_change_signed_twice_is_one() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let start = w.keys();
+    let first = w.change_after(&start, 2, Some(1), 3, 4, Some(&one));
+    let two = w.publish(3, Some(&one), &["a", "b"]);
+    let second = change_key(
+        start.list(),
+        start.newest(),
+        &keys(2),
+        None,
+        (keys(3).verifying(), keys(4).verifying()),
+        Some(one.id),
+        NOW + 5,
+    );
+    let second = w.all.keep(&second);
+    w.changes.push(second);
+    let now = w.keys();
+    assert!(now.disputed.is_empty() && now.newest().planned);
+    assert_eq!(BTreeSet::from_iter(now.changes()), BTreeSet::from([first, second]));
+    // States may name the one or the other, and so may the next change.
+    assert_eq!(w.take(Some(&one), &two.id), two);
+    w.change(4, Some(3), 5, 6, Some(&two));
+    let three = w.publish(5, Some(&two), &["a", "b", "c"]);
+    assert_eq!(w.take(Some(&one), &three.id), three);
+}
+
+/// A key that is out of use can branch off anywhere: nothing of it counts, and it is no contradiction.
+#[test]
+fn an_old_key_cannot_disturb() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let two = w.publish(1, Some(&one), &["a", "b"]);
+    let aside = w.publish(1, Some(&one), &["a", "x"]);
+    w.change(2, Some(1), 3, 4, Some(&two));
+    let three = w.publish(3, Some(&two), &["a", "b", "c"]);
+    assert_eq!(w.follow(Some(&three), &aside.id).unwrap().outcome, Outcome::Behind);
+    assert_eq!(w.follow(Some(&two), &aside.id).unwrap().outcome, Outcome::Behind);
+}
+
+/// A signature that is not valid is damage. Going back for it would let an old copy pass as the newest.
+#[test]
+fn a_damaged_signature_takes_nobody_back() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let two = w.publish(1, Some(&one), &["a", "b"]);
+    let mut json: Value = serde_json::from_slice(&w.all.0[&two.id]).unwrap();
+    let other: Value = serde_json::from_slice(&w.all.0[&one.id]).unwrap();
+    let signature = json.as_object().unwrap().keys().find(|name| *name != "event" && json[*name] != other[*name]);
+    let signature = signature.unwrap().clone();
+    json[&signature] = other[&signature].clone();
+    w.all.0.insert(two.id, kernoid_core::to_canonical_vec(&json).unwrap());
+    let damage = Err(Refused::List(ListError::Signature("state")));
+    assert_eq!(w.follow(Some(&two), &one.id), damage);
+    assert_eq!(own(&w.all, &w.keys(), &two.id).map(|_| ()), Err(Refused::List(ListError::Signature("state"))));
+}
+
+/// The keeper's clock was two years ahead once; then it is right again.
+#[test]
+fn one_wrong_clock_does_not_end_a_list() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let late = NOW + 2 * 365 * 86_400_000;
+    let two = publish(&keys(1), &w.keys(), &w.founding, Some(&one), works(&["a", "b"]), late);
+    let two = w.keep(two);
+    assert_eq!(w.follow(Some(&one), &two.id), Err(Refused::Future(2)));
+    assert_eq!(own(&w.all, &w.keys(), &two.id), Ok(Some(two.clone())));
+    let three = w.publish(1, Some(&two), &["a", "b", "c"]);
+    assert_eq!(three.signed.event().time.wall_ms, NOW);
+    assert_eq!(w.take(Some(&one), &three.id), three);
+}
+
+#[test]
+fn entries_and_parts_have_a_form() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let form = |w: &mut World, change: &dyn Fn(&mut Entry)| {
+        let mut entries = one.entries.clone();
+        entries.entries.values_mut().for_each(change);
+        let id = w.forge(1, &one, &entries, |_| ());
+        matches!(w.follow(Some(&one), &id), Err(Refused::Content(2, ContentError::Form(_))))
+    };
+    assert!(!form(&mut w, &|entry| entry.title = "x".repeat(60_000)));
+    assert!(form(&mut w, &|entry| entry.title = "x".repeat(70_000)));
+    assert!(form(&mut w, &|entry| entry.size = 1 << 40));
+    assert!(form(&mut w, &|entry| entry.rights.push(entry.rights[0].clone())));
+
+    let part = [b" ".as_slice(), &one.entries.to_parts().parts[0]].concat();
+    let index = kernoid_core::to_canonical_vec(&[Sha256Hash::of(&part)]).unwrap();
+    let hash = Sha256Hash::of(&index);
+    w.all.0.insert(Sha256Hash::of(&part), part);
+    w.all.0.insert(hash, index);
+    let spaced = w.forge(1, &one, &one.entries.clone(), |s| s.index = hash);
+    assert!(matches!(w.follow(Some(&one), &spaced), Err(Refused::Content(2, ContentError::Unreadable(..)))));
+}
+
 const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors.json");
 
 fn said(result: &Result<Followed, Refused>) -> &'static str {
@@ -434,9 +587,10 @@ fn vectors() {
         // What the reader took before, it took with the keys known then.
         let known: Vec<_> = case["changes_before"].as_array().unwrap().iter().filter_map(id).collect();
         let list = id(&file["list"]).unwrap();
-        let before = Keys::read(&all, &list, &known).unwrap().2;
-        let mine = id(&case["mine"]).map(|mine| neforgeso_core::follow::head(&all, &before, &mine, now).unwrap());
-        let keys = Keys::read(&all, &list, &changes).unwrap().2;
+        let before = Keys::read(&all, &list, &known, &BTreeSet::new()).unwrap().2;
+        let mine = id(&case["mine"]).map(|mine| neforgeso_core::follow::head(&all, &before, &mine).unwrap());
+        let finals = case["finals"].as_array().into_iter().flatten().filter_map(id).collect();
+        let keys = Keys::read(&all, &list, &changes, &finals).unwrap().2;
         let result = follow(&all, &keys, mine.as_ref(), &id(&case["tip"]).unwrap(), now);
         assert_eq!(said(&result), case["expect"], "{}: {result:?}", case["name"]);
         let back = result.ok().and_then(|followed| followed.back);
@@ -506,7 +660,7 @@ fn write_vectors() {
     case("the old key goes on after the change", Some(&next), after.id, (&planned, &planned), "refused");
     let old = w.forge(1, &three, &three.entries.clone(), |_| ());
     case("the list's first key goes on after the change", Some(&next), old, (&planned, &planned), "behind");
-    let known = Keys::read(&w.all, &w.founding.id(), &planned).unwrap().2;
+    let known = Keys::read(&w.all, &w.founding.id(), &planned, &BTreeSet::new()).unwrap().2;
     let back = [planned[0], planned[1], w.change_after(&known, 4, Some(3), 1, 6, Some(&next))];
     let old = w.forge(1, &next, &next.entries.clone(), |s| s.keys = None);
     case(
@@ -518,9 +672,40 @@ fn write_vectors() {
     );
     let two_planned = [planned[1], w.change_after(&begin, 2, Some(1), 5, 6, Some(&three))];
     case("two planned changes contradict each other", Some(&three), next.id, (none, &two_planned), "refused");
+    let aside = w.publish(1, Some(&one), &["a", "b", "y"]);
+    case("the list's first key branches off below the change", Some(&next), aside.id, (&planned, &planned), "behind");
+    let silent = w.forge(3, &next, &next.entries.clone(), |s| s.keys = None);
+    case("a state does not name the change of key", Some(&next), silent, (&planned, &planned), "refused");
+    let again = w.keep_change(&begin, NOW + 1, Some(&three));
+    let twice = [planned[1], again];
+    case("the same change, signed twice, is one", Some(&three), next.id, (none, &twice), "taken");
+    case(
+        "a planned change that is final stays, whatever else turns up",
+        Some(&three),
+        next.id,
+        (none, &two_planned),
+        "taken",
+    );
+    let late = State { number: 4, previous: three.id, ..three.state.clone() };
+    let late = w.sign(1, &late, NOW + 25 * 3_600_000);
+    let late = neforgeso_core::follow::head(&w.all, &begin, &late).unwrap();
+    let early = w.forge(1, &late, &late.entries.clone(), |_| ());
+    case("a state with a right date after one dated ahead", Some(&three), early, start, "taken");
+    let large = w.forge(
+        1,
+        &three,
+        &{
+            let mut entries = three.entries.clone();
+            entries.entries.values_mut().for_each(|entry| entry.size = 1 << 40);
+            entries
+        },
+        |_| (),
+    );
+    case("a work of the class text that is too large for it", Some(&three), large, start, "refused");
     for case in &mut cases {
         match case["name"].as_str().unwrap() {
             "an emergency takes a reader back" | "a planned change beats an emergency" => case["back"] = json!(two.id),
+            "a planned change that is final stays, whatever else turns up" => case["finals"] = json!([planned[1]]),
             _ => {}
         }
     }
@@ -537,7 +722,7 @@ fn write_vectors() {
     }
     let about = "What a reader of the list that stands at `mine` does with the state `tip`, once it knows `changes` \
         (protocol, 4.3 to 4.6). `back`: where changes of key take it first. `bytes` are texts, hashed as they are; `signed` are objects, \
-        named by the id of their event.";
+        named by the id of their event. `finals`: changes the reader has followed for so long that they are final.";
     let file = json!({"about": about, "v": 0, "now_ms": NOW, "list": w.founding.id(), "cases": cases, "signed": signed,
         "bytes": bytes});
     fs::write(VECTORS, serde_json::to_string_pretty(&file).unwrap() + "\n").unwrap();

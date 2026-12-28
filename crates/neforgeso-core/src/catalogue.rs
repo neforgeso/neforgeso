@@ -8,14 +8,16 @@ use kernoid_core::{Sha256Hash, canonicalize, to_canonical_vec};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::Source;
+use crate::{PART_MOST, Source};
 
 /// The size up to which a work is of the class `text`.
 pub const TEXT_MOST: u64 = 64 << 20;
 /// How many works a shelf holds at least, on average.
 pub const SHELF_LEAST: u64 = 250;
 /// What a part stays below when it is written.
-const PART_MOST: usize = 1 << 20;
+const PART_AIM: usize = 1 << 20;
+/// The largest entry (protocol, 11).
+pub const ENTRY_MOST: usize = 64 << 10;
 /// More parts than this are not read (protocol, 11).
 const PARTS_MOST: u64 = 1 << 15;
 
@@ -87,6 +89,24 @@ pub struct Entry {
     pub more: Map<String, Value>,
 }
 
+impl Entry {
+    /// What an entry has to be by itself, whatever the state before says.
+    pub fn check(&self) -> Result<(), String> {
+        if to_canonical_vec(self).map_err(|e| e.to_string())?.len() > ENTRY_MOST {
+            return Err(format!("the entry of {} is larger than 64 KiB", self.work));
+        }
+        if self.class != Class::of(self.size) {
+            return Err(format!("{} is not of the class {} by its size", self.work, self.class));
+        }
+        let mut places: Vec<&str> = self.rights.iter().map(|right| right.place.as_str()).collect();
+        places.sort_unstable();
+        if places.windows(2).any(|two| two[0] == two[1]) {
+            return Err(format!("the entry of {} names the rights of a country twice", self.work));
+        }
+        Ok(())
+    }
+}
+
 /// Why the content of a state is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ContentError {
@@ -102,7 +122,7 @@ pub enum ContentError {
     Backdated(Sha256Hash),
     #[error("the entry of {0} claims rights that were cleared before")]
     RightsBackdated(Sha256Hash),
-    #[error("more shelves of the class {0} than the works allow")]
+    #[error("more shelves of the class {0} than the works allow, or far fewer")]
     Shelves(Class),
 }
 
@@ -144,7 +164,7 @@ impl Catalogue {
                 part.extend_from_slice(entry);
             }
             parts.iter_mut().for_each(|part| part.push(b']'));
-            if parts.iter().all(|part| part.len() <= PART_MOST) || 1 << (bits + 1) > PARTS_MOST {
+            if parts.iter().all(|part| part.len() <= PART_AIM) || 1 << (bits + 1) > PARTS_MOST {
                 let hashes: Vec<Sha256Hash> = parts.iter().map(|part| Sha256Hash::of(part)).collect();
                 let index = to_canonical_vec(&hashes).expect("hashes have a canonical encoding");
                 return Parts { parts, index };
@@ -167,6 +187,7 @@ impl Catalogue {
         for (number, hash) in hashes.iter().enumerate() {
             let part: Vec<Entry> = fetch(source, hash, "a part")?;
             for entry in part {
+                entry.check().map_err(form)?;
                 if first_bits(&entry.work, parts.trailing_zeros()) != number as u64 {
                     return Err(form(format!("{} stands in a part that is not its own", entry.work)));
                 }
@@ -236,10 +257,11 @@ impl Catalogue {
         [Class::Text, Class::Large].map(|class| (class, (self.count(class) / SHELF_LEAST).max(1).ilog2())).into()
     }
 
-    /// Whether the shelves a state names are not more than the works allow.
+    /// Whether the shelves a state names are not more than the works allow, and not less than half the bits.
     pub fn check_shelves(&self, named: &BTreeMap<Class, u32>) -> Result<(), ContentError> {
         let allowed = self.shelves();
-        match named.iter().find(|(class, bits)| **bits > allowed[class]) {
+        let bits = |class| named.get(class).copied().unwrap_or(0);
+        match allowed.iter().find(|(class, most)| bits(class) > **most || bits(class) < **most / 2) {
             Some((class, _)) => Err(ContentError::Shelves(*class)),
             None => Ok(()),
         }
@@ -256,7 +278,12 @@ fn fetch<T: serde::de::DeserializeOwned>(
     if Sha256Hash::of(&bytes) != *hash {
         return Err(ContentError::Unreadable(what, "it does not have its hash".into()));
     }
+    if bytes.len() > PART_MOST {
+        return Err(ContentError::Unreadable(what, "it is larger than 16 MiB".into()));
+    }
     // Refuses two members of the same name, too.
-    let canonical = canonicalize(&bytes).map_err(|e| ContentError::Unreadable(what, e.to_string()))?;
-    serde_json::from_slice(&canonical).map_err(|e| ContentError::Unreadable(what, e.to_string()))
+    if canonicalize(&bytes).map_err(|e| ContentError::Unreadable(what, e.to_string()))? != bytes {
+        return Err(ContentError::Unreadable(what, "it is not in canonical form".into()));
+    }
+    serde_json::from_slice(&bytes).map_err(|e| ContentError::Unreadable(what, e.to_string()))
 }

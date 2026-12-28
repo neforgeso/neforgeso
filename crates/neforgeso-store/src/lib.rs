@@ -4,6 +4,7 @@
 
 use std::{
     fs,
+    hash::{BuildHasher, Hasher, RandomState},
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
@@ -12,12 +13,10 @@ use kernoid_blob::{BlobError, Blobs, FolderBlobs};
 use kernoid_core::{Sha256Hash, to_canonical_vec};
 use kernoid_crypt::signed::Signed;
 use neforgeso_core::{
-    Source,
+    PART_MOST, SIGNED_MOST, Source,
     work::{File, Fingerprinter, MAX_MANIFEST, Manifest},
 };
 
-/// The largest signed object, index or part that is read.
-const MAX_OBJECT: u64 = 16 << 20;
 /// The largest file of a list that is read: `state` and `keys`.
 const MAX_POINTER: u64 = 1 << 20;
 
@@ -32,6 +31,8 @@ pub enum StoreError {
     Blob(#[from] BlobError),
     #[error("{0} cannot be read as the protocol says")]
     Form(PathBuf),
+    #[error("{0} is a link to another place. In a library there are only ordinary folders, so nothing was done")]
+    Link(PathBuf),
 }
 
 type Result<T, E = StoreError> = std::result::Result<T, E>;
@@ -69,12 +70,14 @@ impl Folder {
             return Err(StoreError::Io(place.to_owned(), io::ErrorKind::NotFound.into()));
         }
         let root = place.join("neforgeso").join("v0");
+        no_links(&root)?;
         let lists = root.join("lists");
         fs::create_dir_all(&lists).map_err(|e| StoreError::Io(lists, e))?;
         Self::at(root)
     }
 
     fn at(root: PathBuf) -> Result<Self> {
+        no_links(&root)?;
         let (bytes, signed) = (FolderBlobs::open(&root.join("bytes"))?, FolderBlobs::open(&root.join("signed"))?);
         Ok(Folder { root, bytes, signed })
     }
@@ -96,7 +99,9 @@ impl Folder {
             let error = |e| StoreError::Io(folder.clone(), e);
             for file in fs::read_dir(&folder).map_err(error)? {
                 let file = file.map_err(error)?;
-                if file.file_name().to_string_lossy().contains(".partial-") {
+                let name = file.file_name();
+                let ours = ["state.partial-", "keys.partial-"].iter().any(|b| name.to_string_lossy().starts_with(b));
+                if ours && file.file_type().map_err(error)?.is_file() {
                     fs::remove_file(file.path()).map_err(error)?;
                 }
             }
@@ -153,7 +158,11 @@ impl Folder {
         let hex = signed.id().hex();
         let path = self.root.join("signed").join("sha256").join(&hex[..2]).join(&hex);
         let json = signed.to_canonical();
-        if fs::read(&path).is_ok_and(|there| there == json) { Ok(()) } else { write_file(&path, &json) }
+        if read_up_to(&path, SIGNED_MOST as u64).is_ok_and(|there| there.as_deref() == Some(&json)) {
+            Ok(())
+        } else {
+            write_file(&path, &json)
+        }
     }
 
     pub fn put_bytes(&self, bytes: &[u8]) -> Result<Sha256Hash> {
@@ -203,6 +212,8 @@ impl Folder {
 
     /// Reads a file of a work completely and compares size, hash and tree.
     pub fn check_file(&self, file: &File) -> Condition {
+        // Only an ordinary file is opened: a pipe would keep the program waiting for ever.
+        let Ok(true) = self.bytes.contains(&file.sha256) else { return Condition::Missing };
         let Ok(Some(size)) = self.bytes.size(&file.sha256) else { return Condition::Missing };
         if size != file.size {
             return Condition::Damaged;
@@ -250,13 +261,34 @@ impl Folder {
 impl Source for Folder {
     fn signed(&self, id: &Sha256Hash) -> Result<Option<Vec<u8>>, String> {
         let hex = id.hex();
-        read_up_to(&self.root.join("signed").join("sha256").join(&hex[..2]).join(&hex), MAX_POINTER)
+        read_up_to(&self.root.join("signed").join("sha256").join(&hex[..2]).join(&hex), SIGNED_MOST as u64)
             .map_err(|e| e.to_string())
     }
 
     fn bytes(&self, hash: &Sha256Hash) -> Result<Option<Vec<u8>>, String> {
-        self.small(hash, MAX_OBJECT).map_err(|e| e.to_string())
+        self.small(hash, PART_MOST as u64).map_err(|e| e.to_string())
     }
+}
+
+/// Refuses a library in which a folder is a link: whoever writes there would write somewhere else.
+fn no_links(root: &Path) -> Result<()> {
+    let check = |path: PathBuf| match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_symlink() => Err(StoreError::Link(path)),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(StoreError::Io(path, e)),
+        _ => Ok(()),
+    };
+    check(root.parent().expect("`neforgeso`").to_owned())?;
+    check(root.to_owned())?;
+    for name in ["lists", "bytes", "signed", "bytes/sha256", "signed/sha256"] {
+        let folder = root.join(name);
+        check(folder.clone())?;
+        if folder.is_dir() {
+            for entry in fs::read_dir(&folder).map_err(|e| StoreError::Io(folder.clone(), e))? {
+                check(entry.map_err(|e| StoreError::Io(folder.clone(), e))?.path())?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The content of an ordinary file; none if there is none.
@@ -281,19 +313,26 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 /// Writes a file beside its place and moves it there, so that the old or the new one is there, never half of one.
 pub fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let folder = path.parent().expect("a file in a folder");
-    // The name kernoid-blob gives such files, so that `tidy` finds them, too.
+    // The name kernoid-blob gives such files, so that `tidy` finds them, too. Nobody can know it beforehand, and what is
+    // already there is not opened: on a stick it could be a link to somebody's file.
     let mut name = path.file_name().expect("a file").to_owned();
-    name.push(format!(".partial-{}", std::process::id()));
+    name.push(format!(".partial-{:016x}", RandomState::new().build_hasher().finish()));
     let partial = folder.join(name);
     let write = || {
         fs::create_dir_all(folder)?;
-        let mut file = fs::File::create(&partial)?;
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&partial)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-        fs::rename(&partial, path)
+        fs::rename(&partial, path)?;
+        // So that the new name outlives a power cut. Some file systems cannot do it; then it is as good as it gets.
+        #[cfg(unix)]
+        let _ = fs::File::open(folder).and_then(|folder| folder.sync_all());
+        Ok(())
     };
-    write().map_err(|e| {
-        let _ = fs::remove_file(&partial);
+    write().map_err(|e: io::Error| {
+        if e.kind() != io::ErrorKind::AlreadyExists {
+            let _ = fs::remove_file(&partial);
+        }
         StoreError::Io(path.to_owned(), e)
     })
 }

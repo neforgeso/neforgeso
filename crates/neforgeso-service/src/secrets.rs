@@ -50,7 +50,11 @@ impl Secrets {
                 .context("the key cannot be kept (without a key store, --keys names a folder for it)"),
             Secrets::Folder(folder) => {
                 let write = || {
-                    fs::create_dir_all(folder)?;
+                    let mut builder = fs::DirBuilder::new();
+                    builder.recursive(true);
+                    #[cfg(unix)]
+                    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+                    builder.create(folder)?;
                     let mut options = fs::OpenOptions::new();
                     options.write(true).create_new(true);
                     #[cfg(unix)]

@@ -16,10 +16,10 @@ use kernoid_crypt::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    DOMAIN, VERSION,
+    DOMAIN, SIGNED_MOST, VERSION,
     catalogue::{Catalogue, Class, Parts},
-    follow::Head,
-    keys::Keys,
+    follow::{AHEAD_MS, Head},
+    keys::{Epoch, Keys},
 };
 
 /// The bytes of a verifying key.
@@ -128,6 +128,9 @@ kind!(KeyChange, "neforgeso_key", "change of key");
 /// Reads the object `id` of the kind `T` – its form only; the signature is checked with [`verify`].
 pub fn read<T: Kind>(json: &[u8], id: &Sha256Hash) -> Result<(Signed, T), ListError> {
     let unreadable = |e: String| ListError::Unreadable(T::WHAT, e);
+    if json.len() > SIGNED_MOST {
+        return Err(unreadable("it is larger than 64 KiB".into()));
+    }
     let signed = Signed::read(json).map_err(|e| unreadable(e.to_string()))?;
     if signed.id() != *id {
         return Err(ListError::Other(T::WHAT));
@@ -164,7 +167,10 @@ fn sign(keys: &HybridKeys, last: Option<(&Hlc, u64, EventHash)>, payload: &impl 
     let mut clock = Clock::new(device_of(keys.verifying()));
     let (mut seq, mut prev) = (1, None);
     if let Some((time, number, id)) = last {
-        clock.observe(time, now_ms);
+        // A clock that was wrong once must not date all later states.
+        if time.wall_ms <= now_ms.saturating_add(AHEAD_MS) {
+            clock.observe(time, now_ms);
+        }
         (seq, prev) = (number + 1, Some(id));
     }
     let event = Event::new(clock.now(now_ms), seq, prev, payload).expect("the payloads here are valid events");
@@ -185,23 +191,25 @@ pub fn found(keys: &HybridKeys, recovery: &HybridVerifyingKey, name: &str, now_m
     sign(keys, None, &founding, now_ms)
 }
 
-/// Changes the key of a list: signed with the recovery key and, if it is still there, with the current one.
+/// Changes the key of a list after the time `after`: signed with the recovery key and, if it is still there, with the
+/// key of that time. `last` is the last state of that key; none if it signed none.
 pub fn change_key(
-    keys: &Keys,
+    list: Sha256Hash,
+    after: &Epoch,
     recovery: &HybridKeys,
     current: Option<&HybridKeys>,
     (new, new_recovery): (&HybridVerifyingKey, &HybridVerifyingKey),
-    last: Option<&Head>,
+    last: Option<Sha256Hash>,
     now_ms: u64,
 ) -> Signed {
     let mut change = KeyChange {
         kind: KeyChange::KIND.into(),
         v: VERSION,
-        list: keys.list(),
-        after: keys.newest().id,
+        list,
+        after: after.id,
         key: Bytes(new.0.clone()),
         recovery: new_recovery.id(),
-        last: last.map_or(keys.list(), |head| head.id),
+        last: last.or(after.last).unwrap_or(list),
         signer: Bytes(recovery.verifying().0.clone()),
         current: None,
     };

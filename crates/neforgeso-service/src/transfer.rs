@@ -5,15 +5,20 @@ use std::collections::BTreeSet;
 
 use kernoid_core::Sha256Hash;
 use kernoid_crypt::{pq::HybridVerifyingKey, signed::Signed};
-use kernoid_runtime::error::{Context, Result};
+use kernoid_runtime::{
+    bail,
+    error::{Context, Error, Result},
+};
 use neforgeso_core::{
     DOMAIN, Source,
     catalogue::Entry,
-    follow::{Head, Outcome, Refused, follow, taken},
+    follow::{self, Head, Outcome, Refused, follow, taken},
     keys::Keys,
     list::{Founding, KeyChange, Kind, State, read},
 };
 use neforgeso_store::{Condition, Folder};
+
+use crate::known::Known;
 
 /// What became of a catalogue.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +74,8 @@ pub struct Report {
     /// A change of key made states the target had taken void.
     pub taken_back: bool,
     pub works: Works,
+    /// What else whoever runs the program should know.
+    pub notes: Vec<String>,
 }
 
 /// The target's objects, and the source's where the target has none or a damaged one.
@@ -144,14 +151,14 @@ fn history(source: &impl Source, list: &Sha256Hash, tip: &Sha256Hash) -> Result<
 }
 
 fn object<T: Kind>(source: &impl Source, id: &Sha256Hash) -> Result<(Signed, T)> {
-    let json = source.signed(id).map_err(kernoid_runtime::error::Error::msg)?;
+    let json = source.signed(id).map_err(Error::msg)?;
     Ok(read(&json.with_context(|| format!("{id} is missing"))?, id)?)
 }
 
 /// Copies the index and the parts of a state.
 fn content(source: &impl Source, to: &Folder, state: &State) -> Result<()> {
     let get = |hash: &Sha256Hash| -> Result<Vec<u8>> {
-        let bytes = source.bytes(hash).map_err(kernoid_runtime::error::Error::msg)?;
+        let bytes = source.bytes(hash).map_err(Error::msg)?;
         bytes.with_context(|| format!("{hash} is missing"))
     };
     let index = get(&state.index)?;
@@ -162,31 +169,36 @@ fn content(source: &impl Source, to: &Folder, state: &State) -> Result<()> {
     Ok(())
 }
 
-/// Reads the keys of a list from what both folders know.
-fn keys_of(source: &impl Source, list: &Sha256Hash, folders: &[&Folder]) -> Result<(Signed, String, Keys)> {
-    let mut changes = BTreeSet::new();
-    for folder in folders {
-        changes.extend(folder.keys(list)?);
+/// The founding record, the name and the keys of a list, from the changes these folders name. `known` is what this device
+/// remembers: it counts, too, and has to be there. Names that lead to nothing are passed over.
+pub(crate) fn keys_in(
+    source: &impl Source,
+    list: &Sha256Hash,
+    named: impl IntoIterator<Item = Sha256Hash>,
+    known: &Known,
+) -> Result<(Signed, String, Keys)> {
+    let changes = BTreeSet::from_iter(named.into_iter().chain(known.changes.keys().copied()));
+    let changes: Vec<_> = changes.into_iter().collect();
+    let (founding, record, keys) = Keys::read(source, list, &changes, &known.finals())?;
+    if let Some(gone) = keys.missing.iter().find(|id| known.changes.contains_key(id)) {
+        bail!("the change of key {gone} is missing or damaged. `nefo follow` with a good copy brings it back");
     }
-    keys_with(source, list, changes)
-}
-
-fn keys_with(source: &impl Source, list: &Sha256Hash, changes: BTreeSet<Sha256Hash>) -> Result<(Signed, String, Keys)> {
-    let (founding, record, keys) = Keys::read(source, list, &changes.into_iter().collect::<Vec<_>>())?;
     Ok((founding, record.name, keys))
-}
-
-/// The founding record, the name and the keys of a list in one folder.
-pub(crate) fn keys_in(folder: &Folder, list: &Sha256Hash) -> Result<(Signed, String, Keys)> {
-    keys_of(folder, list, &[folder])
 }
 
 /// Whether the state of a list in `to` and the state `other` still contradict each other, with all changes of key both
 /// folders know.
-pub(crate) fn still_contradict(from: &Folder, to: &Folder, list: &Sha256Hash, other: &Sha256Hash, now_ms: u64) -> bool {
-    let both = Both::new(to, from);
+pub(crate) fn still_contradict(
+    from: &Folder,
+    to: &Folder,
+    list: &Sha256Hash,
+    other: &Sha256Hash,
+    known: &Known,
+    now_ms: u64,
+) -> bool {
     let look = || -> Result<bool> {
-        let (_, _, keys) = keys_of(&both, list, &[to, from])?;
+        let named = [to, from].into_iter().flat_map(|folder| folder.keys(list).unwrap_or_default());
+        let (_, _, keys) = keys_in(&Both::new(to, from), list, named, known)?;
         let both = Both::new(to, from).knowing(&keys);
         let Some(mine) = to.state(list)? else { return Ok(false) };
         let followed = follow(&both, &keys, Some(&taken(&both, &mine)?), other, now_ms)?;
@@ -197,14 +209,29 @@ pub(crate) fn still_contradict(from: &Folder, to: &Folder, list: &Sha256Hash, ot
 }
 
 /// Keeps the branch that ends with `tip`, so that it can be shown and handed on.
-pub(crate) fn keep_branch(from: &Folder, to: &Folder, list: &Sha256Hash, tip: &Sha256Hash) -> Result<()> {
-    let both = Both::new(to, from);
-    let keys = keys_of(&both, list, &[to, from])?.2;
-    let both = both.knowing(&keys);
+pub(crate) fn keep_branch(
+    from: &Folder,
+    to: &Folder,
+    list: &Sha256Hash,
+    tip: &Sha256Hash,
+    known: &Known,
+) -> Result<()> {
+    let named = [to, from].into_iter().flat_map(|folder| folder.keys(list).unwrap_or_default());
+    let keys = keys_in(&Both::new(to, from), list, named, known)?.2;
+    let both = Both::new(to, from).knowing(&keys);
     for signed in history(&both, list, tip)? {
         to.put_signed(&signed)?;
     }
     Ok(())
+}
+
+/// Brings every work of these entries that is not whole in `to`.
+pub(crate) fn bring_all(from: &Folder, to: &Folder, head: Option<&Head>) -> Result<Works> {
+    let mut works = Works::default();
+    for entry in head.iter().flat_map(|head| head.entries.entries.values()) {
+        bring(from, to, entry, &mut works)?;
+    }
+    Ok(works)
 }
 
 /// How careful the target is with what it has.
@@ -217,55 +244,107 @@ pub(crate) enum Target {
 }
 
 /// Brings the catalogue `list` and its works from one folder to the other. An error leaves the target as it was, but
-/// for works and objects it may have more of; nothing names them yet.
-pub(crate) fn transfer(from: &Folder, to: &Folder, list: &Sha256Hash, target: Target, now_ms: u64) -> Result<Report> {
+/// for works and objects it may have more of; nothing names them yet. Gives the keys that count now, too.
+pub(crate) fn transfer(
+    from: &Folder,
+    to: &Folder,
+    list: &Sha256Hash,
+    target: Target,
+    known: &Known,
+    now_ms: u64,
+) -> Result<(Report, Keys)> {
     let both = Both::new(to, from);
-    let mut changes = BTreeSet::from_iter(from.keys(list)?);
-    match to.keys(list) {
-        Ok(known) => changes.extend(known),
-        Err(_) if target == Target::Copy => {}
-        Err(e) => return Err(e.into()),
-    }
-    let (founding, name, keys) = keys_with(&both, list, changes)?;
-    let both = both.knowing(&keys);
-    let mine = match to.state(list) {
-        Ok(None) => None,
-        Ok(Some(id)) => match taken(&both, &id) {
-            Ok(head) => Some(head),
-            Err(_) if target == Target::Copy => None,
-            Err(e) => return Err(e).context("the own copy of the catalogue is damaged"),
-        },
-        Err(_) if target == Target::Copy => None,
-        Err(e) => return Err(e.into()),
+    // What the library itself has lost, the other side and `known` bring back.
+    let named = match (from.keys(list), target) {
+        (Err(_), Target::Copy) => Vec::new(),
+        (named, _) => named?,
     };
-    let report = |head: Option<&Head>, became, taken_back, works| Report {
+    let named = named.into_iter().chain(to.keys(list).unwrap_or_default());
+    let (founding, name, keys) = keys_in(&both, list, named, known)?;
+    let both = both.knowing(&keys);
+    let mut notes = Vec::new();
+    if !keys.missing.is_empty() {
+        notes.push(format!("{} named there cannot be read and was passed over", count(keys.missing.len(), "change")));
+    }
+    if !keys.late.is_empty() {
+        notes.push(
+            "another change of the key turned up, which contradicts one followed for 90 days or more. It was not followed. \
+             Ask whoever keeps the catalogue"
+                .into(),
+        );
+    }
+    let report = |head: Option<&Head>, became, taken_back, works, notes| Report {
         list: *list,
         name: name.clone(),
         state: head.map(|head| (head.state.number, head.signed.event().time.wall_ms)),
         became,
         taken_back,
         works,
+        notes,
     };
-    let counting = keys.epochs()[1..].iter().map(|epoch| epoch.id).chain(keys.disputed.iter().copied());
-    let changes: Vec<Sha256Hash> = counting.collect();
     let keep_keys = || -> Result<()> {
         to.put_signed(&founding)?;
+        // Whoever took states a change of key makes void goes back to the one it names. So that has to be here first.
+        for last in keys.epochs().iter().filter_map(|epoch| epoch.last).filter(|last| last != list) {
+            for signed in history(&both, list, &last).context("the states before the change of key")? {
+                to.put_signed(&signed)?;
+            }
+        }
+        let changes = keys.changes();
         for id in &changes {
             to.put_signed(&object::<KeyChange>(&both, id)?.0)?;
         }
         Ok(to.set_keys(list, &changes)?)
     };
-    let Some(tip) = from.state(list)? else {
-        return Ok(report(mine.as_ref(), Became::Unfinished, false, Works::default()));
+    let Some(mut tip) = from.state(list)? else {
+        let mine = to.state(list).ok().flatten().and_then(|id| taken(&both, &id).ok());
+        return Ok((report(mine.as_ref(), Became::Unfinished, false, Works::default(), notes), keys));
     };
-    let followed = match follow(&both, &keys, mine.as_ref(), &tip, now_ms) {
+    // While changes of key contradict each other, a copy gets what stood before.
+    let mut view = keys.clone();
+    if target == Target::Copy {
+        view = keys.undisputed();
+        match follow::own(from, &view, &tip) {
+            Ok(Some(stands)) => tip = stands.id,
+            Ok(None) => bail!("no state of the library counts since the key was changed: `nefo publish` makes one"),
+            Err(why) => return Err(why).context("the library's own catalogue is not in order"),
+        }
+    }
+    let mine = match (to.state(list), target) {
+        (Ok(None), _) => None,
+        (Ok(Some(id)), _) => match (taken(&both, &id), target) {
+            (Ok(head), _) => Some(head),
+            (Err(e), Target::Own) => return Err(e).context("the own copy of the catalogue is damaged"),
+            // Its content is damaged. If what is left shows that it is newer, it is not set back.
+            (Err(_), Target::Copy) => {
+                let ours = taken(from, &tip)?;
+                match follow(&both, &view, Some(&ours), &id, now_ms).map(|followed| followed.outcome) {
+                    Err(Refused::Content(..) | Refused::Future(_)) => {
+                        notes.push("the copy is damaged, too".into());
+                        return Ok((report(None, Became::Behind, false, Works::default(), notes), keys));
+                    }
+                    Ok(Outcome::Contradiction { other, shared }) => {
+                        let became = Became::Contradiction { other, shared };
+                        return Ok((report(None, became, false, Works::default(), notes), keys));
+                    }
+                    _ => None,
+                }
+            }
+        },
+        (Err(_), Target::Copy) => None,
+        (Err(e), Target::Own) => return Err(e.into()),
+    };
+    let had = mine.clone();
+    let followed = match follow(&both, &view, mine.as_ref(), &tip, now_ms) {
         Ok(followed) => followed,
         Err(why) => {
             // That two changes of key contradict each other is worth knowing wherever the copy is taken next.
             if why == Refused::KeysDisputed {
                 keep_keys()?;
             }
-            return Ok(report(mine.as_ref(), Became::Refused(why.to_string()), false, Works::default()));
+            // What was taken before stays valid, and is mended.
+            let works = bring_all(from, to, mine.as_ref())?;
+            return Ok((report(mine.as_ref(), Became::Refused(why.to_string()), false, works, notes), keys));
         }
     };
     let taken_back = followed.back.is_some();
@@ -276,31 +355,41 @@ pub(crate) fn transfer(from: &Folder, to: &Folder, list: &Sha256Hash, target: Ta
         Outcome::Behind => (base, Became::Behind),
         Outcome::Contradiction { other, shared } => (base, Became::Contradiction { other, shared }),
     };
-
-    // Works first, then what lists them, and last what names the state: whoever is interrupted has the old state.
-    let mut works = Works::default();
-    if !matches!(became, Became::Contradiction { .. })
-        && let Some(head) = &head
-    {
-        for entry in head.entries.entries.values() {
-            bring(from, to, entry, &mut works)?;
+    if taken_back && let Some(had) = &had {
+        let there = |work: &Sha256Hash| head.as_ref().is_some_and(|head| head.entries.entries.contains_key(work));
+        let gone: Vec<&Entry> = had.entries.entries.values().filter(|entry| !there(&entry.work)).collect();
+        if !gone.is_empty() {
+            let titles: Vec<String> = gone.iter().take(5).map(|entry| format!("{:?}", entry.title)).collect();
+            let more = if gone.len() > 5 { ", …" } else { "" };
+            notes.push(format!(
+                "{} not in the catalogue any more. The files were kept: {}{more}",
+                count(gone.len(), "work"),
+                titles.join(", ")
+            ));
         }
     }
+
+    // Works first, then what lists them, and last what names the state: whoever is interrupted has the old state.
+    let works = bring_all(from, to, head.as_ref())?;
     if let Some(head) = &head {
         content(&both, to, &head.state)?;
         for signed in history(&both, list, &head.id)? {
             to.put_signed(&signed)?;
         }
-        // Whoever took states a change of key makes void goes back to the one it names, and needs its entries.
-        for last in keys.epochs().iter().filter_map(|epoch| epoch.last).filter(|last| last != list) {
-            if let Ok((_, state)) = object::<State>(&both, &last) {
-                let _ = content(&both, to, &state);
-            }
+    }
+    for last in keys.epochs().iter().filter_map(|epoch| epoch.last).filter(|last| last != list) {
+        let state = object::<State>(&both, &last)?.1;
+        if content(&both, to, &state).is_err() {
+            notes.push(format!("the entries of state {}, which a change of key names, are missing", state.number));
         }
     }
     keep_keys()?;
     to.set_state(list, head.as_ref().map(|head| &head.id))?;
-    Ok(report(head.as_ref(), became, taken_back, works))
+    Ok((report(head.as_ref(), became, taken_back, works, notes), keys))
+}
+
+fn count(number: usize, what: &str) -> String {
+    if number == 1 { format!("1 {what}") } else { format!("{number} {what}s") }
 }
 
 /// How a work is found in a folder: everything is read.
