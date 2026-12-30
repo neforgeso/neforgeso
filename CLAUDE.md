@@ -5,7 +5,7 @@ Rules for working in this repository. This file is public: nothing personal goes
 ## What this is
 
 neforgeso – the library that does not forget. A falkOSS project.
-The idea is in the [whitepaper](https://github.com/neforgeso/whitepaper), the protocol between nodes in `docs/protocol.md` (draft).
+Why is in the [whitepaper](https://github.com/neforgeso/whitepaper), the design in `docs/design.md`, the steps in `docs/roadmap.md`, the protocol between nodes in `docs/protocol.md` (draft).
 The code is the first cut of a node: one device and copies in folders, no network.
 
 | Crate | What |
