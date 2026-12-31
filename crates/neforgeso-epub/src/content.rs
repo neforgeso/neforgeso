@@ -450,8 +450,9 @@ impl<'a> Checker<'a> {
             self.report.refuse(Rule::Local, file, line, "`<meta http-equiv=\"link\">` can load something");
         } else if name.eq_ignore_ascii_case("content-type") {
             let content = attribute(tag, "content").unwrap_or_default().to_ascii_lowercase();
-            if let Some((_, charset)) = content.split_once("charset") {
-                let charset = charset.trim_start().trim_start_matches('=').split(';').next().unwrap_or_default();
+            // Browsers pass over a `charset` without a `=` and go on to the next, so every one is looked at.
+            for charset in content.split("charset").skip(1).filter_map(|one| one.trim_start().strip_prefix('=')) {
+                let charset = charset.split(';').next().unwrap_or_default();
                 self.encoding(file, charset.trim().trim_matches(['"', '\'']), line);
             }
         }

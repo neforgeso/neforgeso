@@ -391,6 +391,7 @@ fn chapters_read_as_html() {
         ("<p xmlns=\"\">x</p>", "HTML reads it in"),
         ("<meta charset=\"shift_jis\"/>", "encoding"),
         ("<meta http-equiv=\"Content-Type\" content=\"text/html; charset=big5\"/>", "encoding"),
+        ("<meta http-equiv=\"Content-Type\" content=\"text/html; charsetutf-8;charset=big5\"/>", "encoding"),
     ] {
         refused(&chapter(&evil(body)), Rule::Xml, said, body);
     }
