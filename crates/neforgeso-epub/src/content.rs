@@ -103,6 +103,9 @@ enum Use {
     Load,
     /// As `Load`, but a part of the page, not a picture of its own.
     Part,
+    /// As `Load`, but it has to be a sound of the book. Players go by what is in a file, whatever type it says it has, and
+    /// may load what it names: a list of sounds, or an MP4 that leads elsewhere.
+    Sound,
     /// As `Load`, but it may load more itself.
     Sheet,
 }
@@ -411,6 +414,7 @@ impl<'a> Checker<'a> {
                 }
                 // In old MathML it is a colour.
                 "background" if tag.namespace == MATHML && !matches!(name, "body" | "table" | "td" | "th" | "tr") => {}
+                "src" if matches!(name, "audio" | "source") => self.address(file, line, value, Use::Sound),
                 "src" | "poster" | "background" | "altimg" | "textref" | "manifest" | "lowsrc" | "dynsrc" => {
                     self.address(file, line, value, Use::Load);
                 }
@@ -510,8 +514,7 @@ impl<'a> Checker<'a> {
                     let what = format!("{:?} is written into the address; it has to be a file of the book", shown());
                     self.report.refuse(Rule::Local, file, line, what);
                 } else if !harmless_data(url) {
-                    let what =
-                        format!("{:?} is written into the address, but says neither picture, sound nor font", shown());
+                    let what = format!("{:?} is written into the address, but says neither picture nor font", shown());
                     self.report.refuse(Rule::Local, file, line, what);
                 }
             } else if usage != Use::Link {
@@ -540,6 +543,9 @@ impl<'a> Checker<'a> {
         };
         let wrong = match usage {
             Use::Sheet if *kind != Kind::Css => "is loaded as a style sheet, but is none",
+            Use::Sound if !package.media.get(to).is_some_and(|media| media.starts_with("audio/")) => {
+                "is played as a sound, but is none"
+            }
             Use::Link if matches!(kind, Kind::Css | Kind::Overlay) => "is linked, but is nothing to look at",
             _ => "",
         };
@@ -610,7 +616,7 @@ fn link(rel: &str) -> Use {
 fn harmless_data(url: &str) -> bool {
     let data: String = url.chars().skip(5).skip_while(|c| *c == ' ').take(40).collect();
     let data = data.to_ascii_lowercase();
-    ["image/", "font/", "audio/", "application/font", "application/x-font", "application/vnd.ms-opentype"]
+    ["image/", "font/", "application/font", "application/x-font", "application/vnd.ms-opentype"]
         .iter()
         .any(|kind| data.starts_with(kind))
 }

@@ -26,7 +26,8 @@ It does not protect readers by itself. A program that shows books has to check t
    never to the package or `toc.ncx`, and what is loaded as a style sheet is one.
 5. **Nothing runs.** No scripts and no attributes such as `onclick`, no forms, no `iframe`, `object`, `embed`, `canvas`, `video` or `base`, no links with `javascript:` or `data:`, no
    automatic forwarding, no `<?xml-stylesheet?>`.
-6. **Nothing from elsewhere.** No picture, sound, style sheet or font is loaded from a server, and CSS does not put together the address of one, as with `image-set(var(--x))`.
+6. **Nothing from elsewhere.** No picture, sound, style sheet or font is loaded from a server, and CSS does not put together the address of one, as with `image-set(var(--x))`. A sound is a file of the book, not
+   written into an address (`data:`).
    Links to follow by hand may lead anywhere, and `<link>` may say where something is, but only with words that load nothing, such as `license`.
 7. **Clean XML.** Documents are well-formed and in UTF-8, style sheets in UTF-8, too. The only document type is `<!DOCTYPE html>`, and only `&amp;`, `&lt;`, `&gt;`, `&apos;` and
    `&quot;` are named entities: write `&#160;`, not `&nbsp;`. Processing instructions are skipped. Chapters say the same when a program reads them as HTML:

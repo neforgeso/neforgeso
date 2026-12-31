@@ -437,6 +437,25 @@ fn what_other_programs_act_on() {
     }
 }
 
+/// Players go by what is in a sound, and load what a list in it names, whatever its type says.
+#[test]
+fn sounds_that_are_no_files_of_sound() {
+    let list = "data:audio/mpeg;base64,I0VYVE0zVQpodHRwczovL2V4YW1wbGUub3JnL3gK";
+    for body in [
+        format!("<audio src=\"{list}\"/>"),
+        format!("<audio><source src=\"{}\"/></audio>", list.replace("audio/mpeg", "image/png")),
+        format!("<x:audio xmlns:x=\"http://www.w3.org/1999/xhtml\" src=\"{}\"/>", list.replace("mpeg", "mpegurl")),
+        format!("<style>p {{ background: url({list}) }}</style>"),
+    ] {
+        refused(&chapter(&body), Rule::Local, "is written into the address", &body);
+    }
+    // Nor a file that says it is something else.
+    refused(&chapter("<audio src=\"../style.css\"/>"), Rule::Files, "but is none", "a style sheet as a sound");
+    let item = "<item id=\"z\" href=\"z.mp3\" media-type=\"audio/mpeg\"/></manifest>";
+    let changes = [("book.opf", "</manifest>", item), ("one b.xhtml", MARK, "<audio src=\"../z.mp3\"/>")];
+    kept(&check(&edited(&changes, &[("OPS/z.mp3", "ID3")])), "a sound");
+}
+
 #[test]
 fn what_is_no_xml() {
     for body in ["<?1 x?>", "<?x \u{1}?>", "<?x+y?>", "<?x"] {
@@ -482,7 +501,7 @@ fn good_books_that_look_bad() {
     let foreign = "<metadata><form xmlns=\"http://www.tei-c.org/ns/1.0\"/></metadata>";
     kept(&changed("tree.svg", MARK, foreign), foreign);
     let font = sheet("@font-face { src: url(data:application/octet-stream;base64,AA==) }");
-    refused(&font, Rule::Local, "neither picture, sound nor font", "a font without its type");
+    refused(&font, Rule::Local, "neither picture nor font", "a font without its type");
 }
 
 /// Each of these took a time or memory that grew with the square of its size. The bounds are far above what is needed now.

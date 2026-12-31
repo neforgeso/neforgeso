@@ -20,7 +20,6 @@ fn a_good_book_keeps_every_rule() {
 #[test]
 fn what_is_allowed() {
     for body in [
-        "<audio src=\"../tree.svg\"/>",
         "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi href=\"https://example.org\">x</mi></math>",
         "<img alt=\"\" src=\"data:image/png;base64,AA==\"/>",
         "<a href=\"mailto:a@example.org\">x</a>",
