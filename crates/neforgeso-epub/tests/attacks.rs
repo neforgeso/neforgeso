@@ -259,6 +259,7 @@ fn style_sheets_that_hide_an_address() {
         "-->@import 'U';",
         "@namespace \"\r;@import url(U);\"",
         "@layer (;) x; @import 'U';",
+        "p{background:image(@namespace x 'U')}",
         "@import/**/'U'",
         "p{background:image-set(['U'] 1x)}",
         "p{--x:image-set('U' 1x)}",

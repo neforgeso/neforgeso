@@ -76,7 +76,8 @@ pub(crate) fn read(text: &str, all: bool, mut each: impl FnMut(usize, Found)) {
             Token::At(name) => {
                 expects = match name.as_str() {
                     "import" => Expects::Import,
-                    "namespace" => Expects::Namespace,
+                    // Anywhere else it is no such rule.
+                    "namespace" if open.is_empty() => Expects::Namespace,
                     "charset" => Expects::Encoding,
                     _ => Expects::Nothing,
                 }
