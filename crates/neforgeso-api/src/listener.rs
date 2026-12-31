@@ -21,8 +21,11 @@ use tokio::{
 
 /// The most connections at a time; more wait for one to end.
 const MOST: usize = 128;
-/// How long a connection may do nothing. Browsers open a new one when they need it.
-const IDLE: Duration = Duration::from_secs(60);
+/// How long a connection may do nothing before its first request, and after an answer. Browsers open a new one when they
+/// need it.
+const IDLE: Duration = Duration::from_secs(10);
+/// How many times as long it may take from the last that came to the answer: a large book is opened meanwhile.
+const ANSWER: u32 = 12;
 
 pub(crate) struct Limited {
     listener: TcpListener,
@@ -63,15 +66,15 @@ pub(crate) struct Connection {
 }
 
 impl Connection {
-    fn moved(&mut self) {
-        let until = Instant::now() + self.most;
+    fn moved(&mut self, times: u32) {
+        let until = Instant::now() + self.most * times;
         self.idle.as_mut().reset(until);
     }
 
     fn wrote<T>(&mut self, done: Poll<T>) -> Poll<T> {
         self.sending = done.is_pending();
         if !self.sending {
-            self.moved();
+            self.moved(1);
         }
         done
     }
@@ -80,7 +83,7 @@ impl Connection {
 impl AsyncRead for Connection {
     fn poll_read(mut self: Pin<&mut Self>, context: &mut Context<'_>, into: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         if let Poll::Ready(read) = Pin::new(&mut self.stream).poll_read(context, into) {
-            self.moved();
+            self.moved(ANSWER);
             return Poll::Ready(read);
         }
         loop {
@@ -88,7 +91,7 @@ impl AsyncRead for Connection {
             if !self.sending {
                 return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
             }
-            self.moved();
+            self.moved(1);
         }
     }
 }
@@ -136,7 +139,7 @@ mod tests {
     async fn silent_connections_keep_nobody_out() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let idle = Duration::from_millis(300);
+        let idle = Duration::from_millis(100);
         let limited = Limited { listener, free: Arc::new(Semaphore::new(2)), idle };
         let app = Router::new().route("/", get(|| async { vec![1_u8; SIZE] }));
         tokio::spawn(async move { axum::serve(limited, app).await });
@@ -152,7 +155,7 @@ mod tests {
         // Taken slowly, with longer breaks than a silent connection gets.
         let mut first = [0; 1000];
         tokio::time::timeout(Duration::from_secs(10), asked.read_exact(&mut first)).await.unwrap().unwrap();
-        sleep(idle * 4).await;
+        sleep(idle * ANSWER * 2).await;
         let mut rest = Vec::new();
         asked.read_to_end(&mut rest).await.unwrap();
         assert!(first.starts_with(b"HTTP/1.1 200") && rest.len() + first.len() > SIZE, "{}", rest.len());
