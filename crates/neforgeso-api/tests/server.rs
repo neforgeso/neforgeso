@@ -391,6 +391,13 @@ fn damage_is_said() {
             let answer = server.get(&format!("/files/{work}/0"));
             assert_eq!(answer.headers["content-length"], size.to_string());
             assert!(answer.body.len() < size);
+            // As long as it should be at first, and wrong: the length alone says so.
+            let mut longer = fs::read(&path).unwrap();
+            longer.resize(size + (1 << 20), 0);
+            fs::write(&path, longer).unwrap();
+            let answer = server.get(&format!("/files/{work}/0"));
+            assert_eq!(answer.status, 500);
+            assert!(answer.text().contains("damaged"), "{}", answer.text());
         }
     }
     assert!(Shelf::open(&place.dir("empty")).is_err());

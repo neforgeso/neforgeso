@@ -93,10 +93,13 @@ impl Shelf {
         self.files(work)?.into_iter().nth(number).ok_or(Unreadable::Missing)
     }
 
-    /// A file of a work, counted from 0, and its bytes. Reading them fails at the end if they are damaged.
+    /// A file of a work, counted from 0, and its bytes: as many as its size says. Reading them fails at the end if they are damaged.
     pub fn read(&self, work: &Sha256Hash, number: usize) -> Result<(File, Box<dyn io::Read + Send>), Unreadable> {
         let file = self.file(work, number)?;
         let bytes = self.library.folder.open_file(&file.sha256)?.ok_or(Unreadable::Missing)?;
+        if self.library.folder.size(&file.sha256)? != Some(file.size) {
+            return Err(Unreadable::Damaged);
+        }
         Ok((file, bytes))
     }
 

@@ -341,7 +341,7 @@ async fn file(State(shelf): State<Arc<Shelf>>, Path((work, number)): Path<(Strin
         ),
         (header::CONTENT_LENGTH, file.size.to_string()),
     ];
-    (headers, body::of(reader)).into_response()
+    (headers, body::of(reader, file.size)).into_response()
 }
 
 /// A text in Markdown as a page. HTML in it is shown as it is written.

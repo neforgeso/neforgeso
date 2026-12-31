@@ -246,6 +246,11 @@ impl Folder {
         Ok(there)
     }
 
+    /// How many bytes lie under a hash, whether they are the right ones or not.
+    pub fn size(&self, hash: &Sha256Hash) -> Result<Option<u64>> {
+        Ok(self.bytes.size(hash)?)
+    }
+
     /// The bytes under a hash. Reading them fails at the end with `InvalidData` if they are damaged.
     pub fn open_file(&self, hash: &Sha256Hash) -> Result<Option<Box<dyn io::Read + Send>>> {
         // `contains` is false for what is no ordinary file.
