@@ -165,7 +165,10 @@ pub(crate) fn check(files: &Files, package: &Package, report: &mut Report) {
         match kind {
             Kind::Chapter | Kind::Svg | Kind::Overlay => checker.document(file, *kind),
             Kind::Css => match std::str::from_utf8(&files[file]) {
-                Ok(text) => checker.sheet(file, text.trim_start_matches('\u{feff}'), &Some),
+                Ok(text) => {
+                    // One mark at the beginning is no part of the text; a second one is, and begins a name.
+                    checker.sheet(file, text.strip_prefix('\u{feff}').unwrap_or(text), &Some);
+                }
                 Err(_) => checker.report.refuse(Rule::Xml, file, None, "not UTF-8"),
             },
             Kind::Media | Kind::Ncx => {}

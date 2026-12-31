@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use common::{changed, edited, good, pack};
+use common::{CSS, changed, edited, good, pack};
 use neforgeso_epub::{Report, Rule, check};
 
 mod common;
@@ -278,6 +278,9 @@ fn style_sheets_that_hide_an_address() {
     ] {
         refused(&sheet(&css.replace('U', EVIL)), Rule::Local, "", css);
     }
+    // Only the first mark at the beginning of the file is none of its text.
+    let css = format!("\u{feff}\u{feff}url(#/*)\"*/){{}}p{{background:url({EVIL})}}/*\"");
+    refused(&changed("style.css", CSS, &css), Rule::Local, "from outside the book", &css);
     let attribute = format!("<p style=\"--x:'{EVIL}';background:image-set(var(--x) 1x)\">x</p>");
     refused(&chapter(&attribute), Rule::Local, "`var()`", &attribute);
     refused(&sheet("@charset \"shift_jis\";"), Rule::Xml, "not UTF-8", "an encoding");
@@ -296,6 +299,7 @@ fn style_sheets_that_do_no_harm() {
         "@font-face { src: local('A'), url(data:font/woff2;base64,AA==) format('woff2') }",
         "@import url(style.css) screen;",
         "\u{feff}p { }",
+        "\u{feff}\u{feff}p { }",
     ] {
         kept(&sheet(css), css);
     }
