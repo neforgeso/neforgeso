@@ -29,3 +29,4 @@ What changes from release to release, newest first. The format follows
   - A small book that unpacks to a large file no longer takes its size in memory again for every answer.
   - A damaged file that had grown could be handed out as if it were whole. The last part of a file is now sent only when all of it was right.
   - Errors in the browser no longer name the folder of the library.
+  - Connections that say nothing are ended after a minute. Before, enough of them kept everybody else out.

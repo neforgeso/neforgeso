@@ -18,7 +18,7 @@ kernoid-markup = { workspace = true, features = ["markdown"] }
 neforgeso-service.workspace = true
 neforgeso-web.workspace = true
 serde.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 utoipa.workspace = true
 
 [dev-dependencies]
@@ -26,6 +26,7 @@ kernoid-codec = { workspace = true, features = ["zip"] }
 neforgeso-core.workspace = true
 neforgeso-store.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
 
 [lints]
 workspace = true

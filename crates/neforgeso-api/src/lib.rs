@@ -8,6 +8,7 @@
 
 mod body;
 mod guard;
+mod listener;
 
 use std::{
     io::{self, Read},
@@ -419,7 +420,7 @@ pub fn serve(shelf: Shelf, port: u16, ready: impl FnOnce(SocketAddr)) -> io::Res
         let address = listener.local_addr()?;
         ready(address);
         tokio::select! {
-            served = axum::serve(listener, router(shelf, address)) => served,
+            served = axum::serve(listener::Limited::new(listener), router(shelf, address)) => served,
             // Nothing is written, so nothing has to come to an end; a browser may keep its connections open for long.
             Ok(()) = tokio::signal::ctrl_c() => Ok(()),
         }
