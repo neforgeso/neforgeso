@@ -85,6 +85,59 @@ fn begins_right(media: &str, bytes: &[u8]) -> bool {
     }
 }
 
+/// Whether an MP4 says that its sound lies in another file, or cannot be followed far enough to know. Players load that
+/// file: `rmra` leads to another film, and `dref` may name where the data is; `cmov` is packed and could hide both.
+fn leads_elsewhere(bytes: &[u8]) -> bool {
+    let number = |bytes: &[u8], at: usize| Some(u32::from_be_bytes(bytes.get(at..)?.first_chunk().copied()?) as usize);
+    let mut rest = bytes;
+    // Some files end with zeros.
+    while rest.iter().any(|byte| *byte != 0) {
+        let (Some(short), Some(kind)) = (number(rest, 0), rest.get(4..8)) else { return true };
+        let (size, least) = match short {
+            0 => (rest.len(), 8),
+            1 => {
+                let (Some(high), Some(low)) = (number(rest, 8), number(rest, 12)) else { return true };
+                (if high == 0 { low } else { usize::MAX }, 16)
+            }
+            _ => (short, 8),
+        };
+        if size < least {
+            return true;
+        }
+        // The last one may be cut short.
+        let (part, after) = rest.split_at(size.min(rest.len()));
+        rest = after;
+        // The sound itself may hold any bytes, and nothing in it is followed.
+        if matches!(kind, b"mdat" | b"free" | b"skip" | b"wide") {
+            continue;
+        }
+        for (at, word) in part.windows(4).enumerate() {
+            match word {
+                b"rmra" | b"cmov" => return true,
+                b"dref" => {
+                    // Each entry: size, kind, version and flags; the lowest flag says that the data is in this file.
+                    let count = number(part, at + 8).unwrap_or(usize::MAX);
+                    let mut entry = at + 12;
+                    for _ in 0..count.min(16) {
+                        let (Some(size), Some(flags)) = (number(part, entry), number(part, entry + 8)) else {
+                            return true;
+                        };
+                        if flags & 1 == 0 || size < 12 {
+                            return true;
+                        }
+                        entry += size;
+                    }
+                    if count > 16 {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 /// `2026-01-31T12:00:00Z`, the only way EPUB 3.3 (5.5.5) allows.
 fn is_date(text: &str) -> bool {
     let form = text.len() == 20
@@ -269,6 +322,9 @@ pub(crate) fn read(files: &Files, report: &mut Report) -> Option<Package> {
             }
             Some((Kind::Media, _)) if !begins_right(&item.media, bytes) => {
                 format!("its content is not of the type {:?}, or it is encrypted or obfuscated", item.media)
+            }
+            _ if item.media == "audio/mp4" && leads_elsewhere(bytes) => {
+                "it says that its sound is in another file, or cannot be followed".into()
             }
             _ => String::new(),
         };

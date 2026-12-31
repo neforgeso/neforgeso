@@ -28,7 +28,7 @@ What changes from release to release, newest first. The format follows
   - Books that break the profile are no longer shown by `nefo serve`, only handed out to be saved, as a copy from somebody else may bring books nobody checked.
   - A small book that unpacks to a large file no longer takes its size in memory again for every answer.
   - A damaged file that had grown could be handed out as if it were whole. The last part of a file is now sent only when all of it was right.
-  - The profile for books takes sounds only from files of the book that are sounds. Safari loads what a list of sounds names, even if the list says it is a picture.
+  - The profile for books takes sounds only from files of the book that are sounds. WebKit, the engine of Safari, loads what a list of sounds names, even if the list says it is a picture. An MP4 that says its sound is in another file is refused, too.
   - Errors in the browser no longer name the folder of the library.
   - Connections that say nothing are ended after ten seconds. Before, enough of them kept everybody else out.
   - Links out of a book, of every kind, first lead to a page that says where they go. Before, some told the other side which book they were in, some could lie about where they lead, and Firefox connected to the other side as soon as the pointer was over one.

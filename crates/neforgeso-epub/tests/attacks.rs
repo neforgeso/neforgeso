@@ -319,6 +319,44 @@ fn elements_inside_style() {
     refused(&changed("tree.svg", MARK, svg), Rule::Xml, "inside `<style>`", svg);
 }
 
+/// The parts of an MP4 are sizes, kinds and contents.
+#[test]
+fn sounds_that_lead_elsewhere() {
+    let part = |kind: &str, content: &str| {
+        let size = u8::try_from(content.len() + 8).unwrap();
+        format!("\0\0\0{}{kind}{content}", char::from(size))
+    };
+    let start = part("ftyp", "M4A \0\0\0\0M4A ");
+    let sound = |rest: &str| {
+        let item = "<item id=\"z\" href=\"z.m4a\" media-type=\"audio/mp4\"/></manifest>";
+        check(&edited(&[("book.opf", "</manifest>", item)], &[("OPS/z.m4a", &format!("{start}{rest}"))]))
+    };
+    let reference = part("rmra", &part("rmda", &part("rdrf", &format!("\0\0\0\0url \0\0\0\x16{EVIL}\0"))));
+    let data = |entry: &str| part("moov", &part("dref", &format!("\0\0\0\0\0\0\0\x01{entry}")));
+    for (what, rest) in [
+        ("a reference", part("moov", &reference)),
+        ("a reference further on", part("free", "x") + &part("moov", &reference)),
+        ("a part cut short", part("moov", &reference).replacen("\0\0\0", "\0\0\x01", 1)),
+        ("a long size", format!("\0\0\0\x01moov\0\0\0\0\0\0\0\x7f{reference}")),
+        ("up to the end", format!("\0\0\0\0moov{reference}")),
+        ("a packed part", part("moov", &part("cmov", "x"))),
+        ("data elsewhere", data(&part("url ", &format!("\0\0\0\0{EVIL}\0")))),
+        ("no such data", data("")),
+        ("no size", format!("\0\0\0\x07mdat{}", part("moov", &reference))),
+        ("something behind it", "x".into()),
+    ] {
+        refused(&sound(&rest), Rule::Files, "in another file", what);
+    }
+    for (what, rest) in [
+        ("data in the file", data(&part("url ", "\0\0\0\x01"))),
+        ("a sound that looks like it", part("mdat", &reference)),
+        ("zeros at the end", part("mdat", "x") + "\0\0\0"),
+        ("cut short", "\0\0\0\x7fmdatx".into()),
+    ] {
+        kept(&sound(&rest), what);
+    }
+}
+
 /// Text that is nothing in XML and something in HTML.
 #[test]
 fn chapters_read_as_html() {
