@@ -52,7 +52,9 @@ impl From<StoreError> for Unreadable {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::Blob(BlobError::Io(e)) if e.kind() == io::ErrorKind::InvalidData => Unreadable::Damaged,
-            StoreError::Blob(BlobError::Mismatch { .. }) => Unreadable::Damaged,
+            StoreError::Blob(BlobError::Damaged(_) | BlobError::Mismatch { .. } | BlobError::TooLarge(_)) => {
+                Unreadable::Damaged
+            }
             error => Unreadable::Failed(error),
         }
     }

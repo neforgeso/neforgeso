@@ -404,6 +404,36 @@ fn damage_is_said() {
     assert_eq!(fs::read_dir(place.dir("empty")).unwrap().count(), 0, "reading makes no library");
 }
 
+/// Where the library lies tells the name of the user: that is for the terminal, not for the browser.
+#[test]
+fn no_answer_names_a_folder() {
+    let place = Place::new();
+    let (keeper, _) = place.kept("home", &["Faust"]);
+    let work = keeper.list().unwrap().0[0].entries[0].work;
+    let home = place.0.join("home");
+    let hex = Folder::open(&home).unwrap().manifest(&work).unwrap().0.files[0].sha256.hex();
+    let server = Server::of(&home);
+    let secret = place.0.file_name().unwrap().to_str().unwrap();
+    // Folders where files belong, and the other way round: errors of the system, with a path in them.
+    let library = home.join("neforgeso/v0");
+    let bytes = library.join("bytes/sha256").join(&hex[..2]);
+    fs::remove_dir_all(&bytes).unwrap();
+    fs::write(&bytes, "").unwrap();
+    let mut said = 0;
+    for broken in [false, true] {
+        if broken {
+            fs::remove_dir_all(library.join("lists")).unwrap();
+            fs::write(library.join("lists"), "").unwrap();
+        }
+        for path in ["/api/v1/catalogues".into(), format!("/api/v1/works/{work}/files"), format!("/files/{work}/0")] {
+            let answer = server.get(&path);
+            said += usize::from(answer.status == 500);
+            assert!(!answer.text().contains(secret), "{path}: {}", answer.text());
+        }
+    }
+    assert!(said > 0);
+}
+
 #[test]
 fn the_description_is_up_to_date() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/openapi.json");

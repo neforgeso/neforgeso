@@ -180,6 +180,11 @@ struct Problem {
 #[derive(Debug)]
 struct Wrong(StatusCode, String);
 
+/// The library cannot be read. The reason may name its folder, and with it the user, which is for the terminal alone.
+fn unreadable() -> Wrong {
+    Wrong(StatusCode::INTERNAL_SERVER_ERROR, "the library cannot be read: `nefo check` says why".into())
+}
+
 impl From<Unreadable> for Wrong {
     fn from(why: Unreadable) -> Self {
         let status = match why {
@@ -187,7 +192,10 @@ impl From<Unreadable> for Wrong {
             Unreadable::Broken(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Unreadable::Damaged | Unreadable::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
-        Wrong(status, why.to_string())
+        match why {
+            Unreadable::Failed(_) => unreadable(),
+            why => Wrong(status, why.to_string()),
+        }
     }
 }
 
@@ -234,7 +242,7 @@ fn catalogue(listed: Listed) -> Catalogue {
         state: listed.state.map(|(number, _)| number),
         signed: listed.state.map(|(_, time)| time),
         contradiction: listed.contradiction,
-        wrong: listed.wrong,
+        wrong: listed.wrong.map(|_| "`nefo list` says why".into()),
         works: works.collect(),
     }
 }
@@ -243,8 +251,7 @@ fn catalogue(listed: Listed) -> Catalogue {
 #[utoipa::path(get, path = "/api/v1/catalogues", responses((status = 200, body = Vec<Catalogue>),
     (status = 500, body = Problem)))]
 async fn catalogues(State(shelf): State<Arc<Shelf>>) -> Result<Json<Vec<Catalogue>>, Wrong> {
-    let listed =
-        beside(&shelf, |shelf| shelf.list().map_err(|e| Wrong(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))));
+    let listed = beside(&shelf, |shelf| shelf.list().map_err(|_| unreadable()));
     Ok(Json(listed.await?.into_iter().map(catalogue).collect()))
 }
 

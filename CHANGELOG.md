@@ -28,3 +28,4 @@ What changes from release to release, newest first. The format follows
   - Books that break the profile are no longer shown by `nefo serve`, only handed out to be saved, as a copy from somebody else may bring books nobody checked.
   - A small book that unpacks to a large file no longer takes its size in memory again for every answer.
   - A damaged file that had grown could be handed out as if it were whole. The last part of a file is now sent only when all of it was right.
+  - Errors in the browser no longer name the folder of the library.
