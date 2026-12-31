@@ -26,3 +26,4 @@ What changes from release to release, newest first. The format follows
 - A stick with FAT that was pulled out in the middle of `nefo copy` could end up with an empty file where a folder belongs, and no later copy could finish it. `nefo copy` mends that now, and `nefo check` no longer calls a copy without any catalogue in order.
 - After a review of the reading page, before any release:
   - Books that break the profile are no longer shown by `nefo serve`, only handed out to be saved, as a copy from somebody else may bring books nobody checked.
+  - A small book that unpacks to a large file no longer takes its size in memory again for every answer.

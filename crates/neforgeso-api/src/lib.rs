@@ -17,6 +17,7 @@ use std::{
 
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{Path, State},
     http::{StatusCode, header},
     middleware,
@@ -288,19 +289,31 @@ async fn book(
     Ok(Json(Book { order: book.order().to_vec(), contents: contents.collect() }))
 }
 
+/// A file in an open book. The bytes stay where they are, however many answers wait to be read: a small book may unpack to
+/// a very large file, and ask for it many times.
+fn shared(book: &Arc<OpenBook>, path: &str) -> Bytes {
+    struct Part(Arc<OpenBook>, String);
+    impl AsRef<[u8]> for Part {
+        fn as_ref(&self) -> &[u8] {
+            self.0.file(&self.1).map_or(&[], |(_, bytes)| bytes)
+        }
+    }
+    Bytes::from_owner(Part(book.clone(), path.to_owned()))
+}
+
 /// A file in a book, as its pages ask for it.
 async fn page(State(shelf): State<Arc<Shelf>>, Path((work, number, path)): Path<(String, usize, String)>) -> Response {
     let book = match open(&shelf, &work, number).await {
         Ok(book) => book,
         Err(wrong) => return in_words(wrong),
     };
-    let Some((media, bytes)) = book.file(&path) else {
+    let Some((media, _)) = book.file(&path) else {
         return in_words(Wrong(StatusCode::NOT_FOUND, "this is not in the book".into()));
     };
     let text = matches!(media, "application/xhtml+xml" | "text/css");
     let media = if text { format!("{media}; charset=utf-8") } else { media.to_owned() };
     let headers = [(header::CONTENT_TYPE, media), (header::CONTENT_SECURITY_POLICY, BOOK_POLICY.into())];
-    (headers, bytes.to_vec()).into_response()
+    (headers, shared(&book, &path)).into_response()
 }
 
 /// A file of a work: text to be read as it is written, anything else to be kept.
@@ -406,4 +419,37 @@ pub fn serve(shelf: Shelf, port: u16, ready: impl FnOnce(SocketAddr)) -> io::Res
     });
     runtime.shutdown_background();
     served
+}
+
+#[cfg(test)]
+mod tests {
+    use kernoid_codec::zip::ZipWriter;
+
+    use super::*;
+
+    #[test]
+    fn answers_share_the_bytes_of_a_book() {
+        let mut zip = ZipWriter::new(Vec::new(), "2026-01-01T00:00:00Z".parse().unwrap());
+        for (name, content) in [
+            ("mimetype", "application/epub+zip"),
+            (
+                "META-INF/container.xml",
+                r#"<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            ),
+            (
+                "book.opf",
+                r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:x:1</dc:identifier><dc:title>x</dc:title><dc:language>en</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata><manifest><item id="n" href="n.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest><spine><itemref idref="n"/></spine></package>"#,
+            ),
+            (
+                "n.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>x</title></head><body><nav epub:type="toc"><ol><li><a href="n.xhtml">x</a></li></ol></nav></body></html>"#,
+            ),
+        ] {
+            zip.add(name, content.as_bytes()).unwrap();
+        }
+        let book = Arc::new(OpenBook::open(&zip.finish().unwrap()).unwrap());
+        let kept = book.file("n.xhtml").unwrap().1.as_ptr();
+        let answers = [shared(&book, "n.xhtml"), shared(&book, "n.xhtml")];
+        assert!(answers.iter().all(|one| one.as_ptr() == kept && !one.is_empty()));
+    }
 }
