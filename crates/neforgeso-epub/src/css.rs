@@ -120,6 +120,33 @@ pub(crate) fn read(text: &str, all: bool, mut each: impl FnMut(usize, Found)) {
     }
 }
 
+/// The at-rules at the beginning, up to each `;`, as browsers look for `@import` before they really read the style sheet:
+/// they know no strings then, and no comments within a rule. What they find so, they load. Gives each with its line.
+pub(crate) fn hasty(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let (mut at, mut line, mut counted) = (0, 1, 0);
+    std::iter::from_fn(move || {
+        loop {
+            let rest = &text[at..];
+            let mut two = rest.chars();
+            match (two.next()?, two.next()) {
+                (c, _) if c.is_ascii_whitespace() => at += 1,
+                ('/', Some('*')) => at += 4 + rest[2..].find("*/")?,
+                ('@', Some(c)) if c.is_ascii_alphabetic() => {
+                    // Not every `{` ends the search, so none does here.
+                    let end = rest.find(';').unwrap_or(rest.len());
+                    line += text[counted..at].matches('\n').count();
+                    counted = at;
+                    at = (at + end + 1).min(text.len());
+                    return Some((line, &rest[..end]));
+                }
+                // Both are passed over.
+                ('/' | '@', Some(c)) => at += 1 + c.len_utf8(),
+                _ => return None,
+            }
+        }
+    })
+}
+
 /// 3.3, except that a form feed stays, so that the lines are those an editor shows; it counts as a new line all the same.
 fn preprocess(text: &str) -> Cow<'_, str> {
     if text.contains(['\r', '\0']) {

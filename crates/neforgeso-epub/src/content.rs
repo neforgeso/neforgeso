@@ -497,23 +497,34 @@ impl<'a> Checker<'a> {
             return self.report.refuse(Rule::Files, file, None, what);
         }
         let before = self.report.count();
-        for all in [false, true] {
-            if all && (self.report.count() != before || !css::ambiguous(text)) {
-                return;
-            }
+        let mut read = |text: &str, all, line: &dyn Fn(usize) -> Option<usize>| {
             css::read(text, all, |at, found| match found {
                 Found::Address(url, true) => self.address(file, line(at), &url, Use::Sheet),
                 Found::Address(url, false) => self.address(file, line(at), &url, Use::Load),
                 Found::Unclear(what) => self.report.refuse(Rule::Local, file, line(at), what),
                 Found::Encoding(name) => self.encoding(file, &name, line(at)),
             });
+            self.report.count() != before
+        };
+        if read(text, false, line) || css::ambiguous(text) && read(text, true, line) {
+            return;
+        }
+        for (from, rule) in css::hasty(text).filter(|(_, rule)| rule.to_ascii_lowercase().starts_with("@import")) {
+            if read(rule, false, &|at| line(from + at - 1)) {
+                return;
+            }
+            // The address as it is written, with or without quotes.
+            let url = rule["@import".len()..].trim_start();
+            let url = if url.to_ascii_lowercase().starts_with("url(") { url[4..].trim_start() } else { url };
+            let url = url.strip_prefix(['"', '\'']).unwrap_or(url);
+            if leaves(url) {
+                return self.address(file, line(from), url, Use::Sheet);
+            }
         }
     }
 
     fn address(&mut self, file: &'a str, line: Option<usize>, written: &str, usage: Use) {
-        // As browsers read it: no line breaks and tabs, no control characters around it, and `\` is `/`.
-        let url: String = written.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
-        let url = url.trim_matches(|c: char| c <= ' ');
+        let url = &cleaned(written);
         let shown = || url.chars().take(80).collect::<String>();
         if let Some(scheme) = scheme(url) {
             let runs = matches!(scheme.as_str(), "javascript" | "vbscript");
@@ -630,6 +641,18 @@ fn harmless_data(url: &str) -> bool {
     ["image/", "font/", "application/font", "application/x-font", "application/vnd.ms-opentype"]
         .iter()
         .any(|kind| data.starts_with(kind))
+}
+
+/// An address as browsers read it: no line breaks and tabs, and no control characters around it.
+fn cleaned(written: &str) -> String {
+    let url: String = written.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    url.trim_matches(|c: char| c <= ' ').to_owned()
+}
+
+/// Whether an address names a scheme or a host; `\` is `/`.
+fn leaves(written: &str) -> bool {
+    let url = cleaned(written);
+    scheme(&url).is_some() || url.starts_with(['/', '\\']) && url[1..].starts_with(['/', '\\'])
 }
 
 pub(crate) fn scheme(url: &str) -> Option<String> {

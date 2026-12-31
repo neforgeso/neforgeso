@@ -279,6 +279,23 @@ fn style_sheets_that_hide_an_address() {
     ] {
         refused(&sheet(&css.replace('U', EVIL)), Rule::Local, "", css);
     }
+    // Browsers look for `@import` at the beginning before they read strings.
+    for css in [
+        "@charsetx\"';@import 'U';",
+        "@x{;@import 'U';}",
+        "@import U;",
+        "@import U screen;",
+        "@import \\\\example.org/x;",
+        "@x; @IMPORT U",
+        "@x\"';@import 'U';",
+        " /* x */ @x \";@import url(U) screen;\"",
+        "@\"@import 'U';\"",
+        "/x@import 'U'",
+        "@x /*;@import 'U';*/;",
+    ] {
+        let css = css.replace('U', EVIL);
+        refused(&changed("style.css", CSS, &css), Rule::Local, "from outside the book", &css);
+    }
     // Only the first mark at the beginning of the file is none of its text.
     let css = format!("\u{feff}\u{feff}url(#/*)\"*/){{}}p{{background:url({EVIL})}}/*\"");
     refused(&changed("style.css", CSS, &css), Rule::Local, "from outside the book", &css);
@@ -299,6 +316,8 @@ fn style_sheets_that_do_no_harm() {
         "p::before { content: '\u{201e}\u{a0}url(https://example.org)' }",
         "@font-face { src: local('A'), url(data:font/woff2;base64,AA==) format('woff2') }",
         "@import url(style.css) screen;",
+        "/* @import 'https://example.org'; */ @import 'style.css'; /* ; @import 'https://example.org'; */",
+        "p { content: \";@import 'https://example.org';\" }",
         "\u{feff}p { }",
         "\u{feff}\u{feff}p { }",
     ] {
