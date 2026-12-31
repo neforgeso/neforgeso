@@ -14,7 +14,7 @@ mod xml;
 
 use std::{collections::BTreeMap, fmt};
 
-pub use book::{Book, Place};
+pub use book::{Book, Place, way_out};
 
 /// The largest book that is read, in bytes.
 pub const MAX_BOOK: usize = 256 << 20;

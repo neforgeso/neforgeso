@@ -18,15 +18,15 @@ and needs no key, so other commands work meanwhile.
 - **Other websites learn nothing.** A page open in the same browser could try to find out which books are here. Requests from other sites, and those under another name than
   `127.0.0.1` or `localhost`, are refused.
 - **Books are strangers' work.** A catalogue of somebody else may hold books that break [the profile](epub.md). They are not shown, only handed out to be saved: a browser cannot be kept from
-  everything they might do. Those that keep it are shown in a frame that runs no script and sends no form, and every answer tells the browser to load nothing from elsewhere. HTML that is a work of its own, or stands in a text in Markdown, is shown as its source. Links out of a book open in a new window, only
-  when you follow them.
+  everything they might do. Those that keep it are shown in a frame that runs no script and sends no form, and every answer tells the browser to load nothing from elsewhere. HTML that is a work of its own, or stands in a text in Markdown, is shown as its source. Links out of a book open a page of
+  neforgeso that says where they lead; nobody outside is asked before you confirm it there. (Firefox connects to where a link leads as soon as the pointer is over it, and a whole chapter can be one link.)
 - **Damage is said.** A book is checked against its hash before it is opened. A longer file is checked while it is sent; if it is damaged, the answer breaks off.
 
 ## What it does not protect
 
 - **Others on the same device.** There is no login: while `nefo serve` runs, every program and every user of the device can read the library.
 - **The browser's memory.** neforgeso notes nothing about what you read. The browser does, in its history, with titles and chapters. A private window keeps none.
-- **The browser itself.** That nothing runs and nothing is loaded is up to it. It has been tried with one built on Chromium; Firefox and Safari are **OPEN**.
+- **The browser itself.** That nothing runs and nothing is loaded is up to it. It has been tried with more than 100 hostile books in Chromium 153, Firefox 155 and WebKit 26.6, the engine of Safari. Safari itself is **OPEN**.
 
 ## The interface
 

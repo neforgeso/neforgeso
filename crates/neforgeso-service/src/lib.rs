@@ -38,10 +38,10 @@ use serde_json::{Map, Value};
 
 use known::Known;
 pub use neforgeso_core::{catalogue::Entry, work::File as WorkFile};
-pub use neforgeso_epub::{Book as OpenBook, Place, Report as Book};
+pub use neforgeso_epub::{Book as OpenBook, Place, Report as Book, way_out};
 pub use neforgeso_store::Condition;
 pub use secrets::Secrets;
-pub use shelf::{Shelf, Unreadable};
+pub use shelf::{EXIT, Shelf, Unreadable};
 pub use transfer::{Became, Report, Work, Works};
 use transfer::{Target, bring_all, condition, keep_branch, keys_in, still_contradict, transfer};
 

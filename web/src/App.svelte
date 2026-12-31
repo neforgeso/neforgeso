@@ -2,6 +2,7 @@
 <script lang="ts">
   import { catalogues, words, type Catalogue } from "./lib/api";
   import { go, route } from "./lib/route.svelte";
+  import Leave from "./lib/Leave.svelte";
   import Library from "./lib/Library.svelte";
   import Reader from "./lib/Reader.svelte";
   import Work from "./lib/Work.svelte";
@@ -33,7 +34,9 @@
     <a class="home" href="/" onclick={go}><img src="/favicon.svg" alt="" width="28" height="28" />neforgeso</a>
   </header>
   <main>
-    {#if wrong}
+    {#if now.leave}
+      <Leave />
+    {:else if wrong}
       <p class="wrong" role="alert">{wrong}</p>
     {:else if !all}
       <p>Opening the library …</p>

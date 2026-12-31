@@ -27,8 +27,8 @@ use axum::{
 };
 use kernoid_codec::percent;
 use kernoid_core::Sha256Hash;
-use kernoid_markup::markdown;
-use neforgeso_service::{Entry, Listed, OpenBook, Shelf, Unreadable, WorkFile};
+use kernoid_markup::{html, markdown};
+use neforgeso_service::{EXIT, Entry, Listed, OpenBook, Shelf, Unreadable, WorkFile, way_out};
 use serde::Serialize;
 use tokio::net::TcpListener;
 use utoipa::{OpenApi, ToSchema};
@@ -352,6 +352,21 @@ async fn file(State(shelf): State<Arc<Shelf>>, Path((work, number)): Path<(Strin
     (headers, body::of(reader, file.size)).into_response()
 }
 
+/// The links of a page made from Markdown, led as those of a book are. In what it says, `<` and `"` are escaped, so this
+/// finds links only.
+fn lead_out(page: &str) -> String {
+    const LINK: &str = "<a href=\"";
+    let mut parts = page.split(LINK);
+    let mut led = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        led.push_str(LINK);
+        let (to, rest) = part.split_at(part.find('"').unwrap_or(part.len()));
+        led.push_str(way_out(&html::decode(to), EXIT).as_deref().unwrap_or(to));
+        led.push_str(rest);
+    }
+    led
+}
+
 /// A text in Markdown as a page. HTML in it is shown as it is written.
 async fn markdown_page(State(shelf): State<Arc<Shelf>>, Path((work, number)): Path<(String, usize)>) -> Response {
     let work = match work_id(&work) {
@@ -367,7 +382,7 @@ async fn markdown_page(State(shelf): State<Arc<Shelf>>, Path((work, number)): Pa
         // Read to its end, where the hash is compared.
         reader.take(MAX_MARKDOWN + 1).read_to_end(&mut text).map_err(|_| Unreadable::Damaged)?;
         let _one = MAKING.lock().unwrap_or_else(PoisonError::into_inner);
-        let body = markdown::to_html(&String::from_utf8_lossy(&text), markdown::Options::gfm());
+        let body = lead_out(&markdown::to_html(&String::from_utf8_lossy(&text), markdown::Options::gfm()));
         Ok(format!(
             "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title></title></head><body dir=\"auto\">\n{body}</body></html>\n"
         ))
@@ -455,7 +470,7 @@ mod tests {
         ] {
             zip.add(name, content.as_bytes()).unwrap();
         }
-        let book = Arc::new(OpenBook::open(&zip.finish().unwrap()).unwrap());
+        let book = Arc::new(OpenBook::open(&zip.finish().unwrap(), EXIT).unwrap());
         let kept = book.file("n.xhtml").unwrap().1.as_ptr();
         let answers = [shared(&book, "n.xhtml"), shared(&book, "n.xhtml")];
         assert!(answers.iter().all(|one| one.as_ptr() == kept && !one.is_empty()));

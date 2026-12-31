@@ -21,6 +21,10 @@ use crate::{EPUB, Library, Listed, Secrets};
 const OPEN_BOOKS: usize = 3;
 const OPEN_BYTES: usize = 512 << 20;
 
+/// Where links out of a book lead: a page of the reader's own that says where to, before anybody is asked there. The
+/// address follows, percent-encoded; behind `#` it is sent to no server.
+pub const EXIT: &str = "/leave#";
+
 /// Why something cannot be read.
 #[derive(Debug)]
 pub enum Unreadable {
@@ -121,7 +125,7 @@ impl Shelf {
                 return Err(Unreadable::Broken("the book is too large to be shown".into()));
             }
             let bytes = self.library.folder.small(&file.sha256, file.size)?.ok_or(Unreadable::Missing)?;
-            let book = Book::open(&bytes).map_err(|report| {
+            let book = Book::open(&bytes, EXIT).map_err(|report| {
                 let why = report.refused.first().map(|one| format!(": {one}")).unwrap_or_default();
                 Unreadable::Broken(format!("this book breaks the rules for books and is not shown{why}"))
             })?;

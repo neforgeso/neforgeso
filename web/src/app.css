@@ -282,3 +282,8 @@ iframe.ready {
     z-index: 1;
   }
 }
+
+.outside {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}

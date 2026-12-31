@@ -229,6 +229,26 @@ fn strangers_pages_may_do_nothing() {
     assert!(how == "attachment; " && !name.contains(['"', '=', ';']), "{name}");
 }
 
+/// Some browsers connect to where a link leads when the pointer is over it, and a whole page can be a link: none in a
+/// page leads out directly.
+#[test]
+fn no_page_links_to_the_outside() {
+    let place = Place::new();
+    place.kept("home", &["Faust"]);
+    let home = place.0.join("home");
+    let body = r#"<a href="https://example.org/?a&amp;b" title="x">Once <b>upon</b> a time</a> <a href="//example.org">y</a> <a href="nav.xhtml">z</a>"#;
+    let book = smuggle(&home, "a.epub", "application/epub+zip", &book_with("", body));
+    let text = "[x](https://example.org/?a&b \"t\") <https://example.org> https://example.org <a href=\"https://example.org\"> [z](#y) ![i](https://example.org/i.png)";
+    let markdown = smuggle(&home, "a.md", "text/markdown", text.as_bytes());
+    let server = Server::of(&home);
+    let page = server.get(&format!("/read/{book}/0/o/a%20b.xhtml")).text();
+    assert!(page.contains(r#"<a href="/leave#https%3A%2F%2Fexample%2Eorg%2F%3Fa%26b" title="x">Once <b>upon</b> a time</a> <a href="/leave#https%3A%2F%2Fexample%2Eorg">y</a> <a href="nav.xhtml">z</a>"#), "{page}");
+    let page = server.get(&format!("/pages/{markdown}/0")).text();
+    assert!(page.contains(r##"<a href="/leave#https%3A%2F%2Fexample%2Eorg%2F%3Fa%26b" title="t">x</a>"##), "{page}");
+    assert_eq!((page.matches("<a href=\"").count(), page.matches("<a href=\"/leave#").count()), (4, 3), "{page}");
+    assert!(page.contains("<a href=\"#y\">z</a>") && page.contains("&lt;a href="), "{page}");
+}
+
 /// No policy keeps a browser from all of this, so a book that brings it is not shown, only handed out.
 #[test]
 fn books_that_break_the_profile_are_not_shown() {

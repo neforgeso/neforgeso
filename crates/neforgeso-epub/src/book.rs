@@ -3,12 +3,14 @@
 
 use std::collections::BTreeMap;
 
+use kernoid_codec::percent;
 use kernoid_markup::xml::{Event, Tag};
 
 use crate::{
     Files, Report, archive,
-    content::{self, names_contents, resolve},
-    package, xml,
+    content::{self, names_contents, resolve, scheme},
+    package::{self, Kind},
+    xml,
 };
 
 /// The most entries of a table of contents that are read, and the longest an entry gets, in characters.
@@ -26,7 +28,8 @@ pub struct Place {
     pub depth: usize,
 }
 
-/// A book for reading. It keeps the profile; still, whoever shows it keeps scripts and the network shut as well.
+/// A book for reading. It keeps the profile, and its links lead nowhere outside by themselves; still, whoever shows it
+/// keeps scripts and the network shut as well.
 #[derive(Debug, Clone)]
 pub struct Book {
     files: Files,
@@ -36,21 +39,29 @@ pub struct Book {
 }
 
 impl Book {
-    /// Opens a book, given whole.
+    /// Opens a book, given whole. Links out of it lead to `exit` instead ([`way_out`]).
     ///
     /// # Errors
     ///
     /// What [`crate::check`] says, if the book breaks the profile: no policy keeps a browser from everything that the rules
     /// refuse, and whoever kept the catalogue may not have checked it.
-    pub fn open(book: &[u8]) -> Result<Self, Report> {
+    pub fn open(book: &[u8], exit: &str) -> Result<Self, Report> {
         let mut report = Report::default();
-        let Some(files) = archive::read(book, &mut report) else { return Err(report) };
+        let Some(mut files) = archive::read(book, &mut report) else { return Err(report) };
         let Some(package) = package::read(&files, &mut report) else { return Err(report) };
         content::check(&files, &package, &mut report);
         if report.count() > 0 || package.order.is_empty() {
             return Err(report);
         }
         let contents = package.nav.as_deref().map_or_else(Vec::new, |nav| contents(nav, &files[nav]));
+        for (file, kind) in &package.files {
+            if matches!(kind, Kind::Chapter | Kind::Svg)
+                && let Some(bytes) = files.get_mut(file)
+                && let Some(led) = lead_out(file, bytes, exit)
+            {
+                *bytes = led;
+            }
+        }
         Ok(Book { files, media: package.media, order: package.order, contents })
     }
 
@@ -73,6 +84,51 @@ impl Book {
     pub fn size(&self) -> usize {
         self.files.values().map(Vec::len).sum()
     }
+}
+
+/// Where a link to `address` leads instead: to `exit` with the address behind it, percent-encoded. `None` if it stays in
+/// the book.
+///
+/// Some browsers connect to where a link leads as soon as the pointer is over it, and a whole chapter can be one link.
+pub fn way_out(address: &str, exit: &str) -> Option<String> {
+    // As browsers read it.
+    let url: String = address.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let url = url.trim_matches(|c: char| c <= ' ');
+    let beside = url.starts_with(['/', '\\']) && url[1..].starts_with(['/', '\\']);
+    let whole = match scheme(url).as_deref() {
+        // A picture written into the address; no link may have it.
+        Some("data") => return None,
+        Some(_) => url.to_owned(),
+        None if beside => format!("https:{url}"),
+        None => return None,
+    };
+    Some(format!("{exit}{}", percent::encode(&whole, &percent::NON_ALPHANUMERIC)))
+}
+
+/// A document that keeps the profile, with [`way_out`] in every link; none if there is nothing to change.
+fn lead_out(file: &str, bytes: &[u8], exit: &str) -> Option<Vec<u8>> {
+    let (mut led, mut copied) = (Vec::new(), 0);
+    xml::read(file, bytes, true, &mut Report::default(), |_, event, _| {
+        let (Event::Start(tag) | Event::Empty(tag)) = event else { return };
+        let links = |name: &str| name.rsplit(':').next().is_some_and(|local| local.eq_ignore_ascii_case("href"));
+        if !tag.attributes.iter().any(|one| links(one.name)) {
+            return;
+        }
+        let Some(written) = bytes.get(tag.span.clone()).and_then(|tag| std::str::from_utf8(tag).ok()) else { return };
+        for (name, value) in xml::attributes(written).filter(|(name, _)| links(name)) {
+            let read = tag.attributes.iter().find(|one| one.name == name);
+            if let Some(out) = read.and_then(|one| way_out(&one.value, exit)) {
+                let from = tag.span.start + (value.as_ptr() as usize - written.as_ptr() as usize);
+                led.extend_from_slice(&bytes[copied..from]);
+                led.extend_from_slice(out.as_bytes());
+                copied = from + value.len();
+            }
+        }
+    });
+    (copied > 0).then(|| {
+        led.extend_from_slice(&bytes[copied..]);
+        led
+    })
 }
 
 /// Reads the table of contents: `<nav epub:type="toc">` with lists in lists (EPUB 3.3, 5.4.1). What is broken ends it.
@@ -131,7 +187,7 @@ fn place(nav: &str, tag: &Tag, depth: usize) -> Place {
 
 #[cfg(test)]
 mod tests {
-    use super::contents;
+    use super::{contents, lead_out};
 
     #[test]
     fn the_table_of_contents() {
@@ -158,5 +214,28 @@ mod tests {
             ]
         );
         assert_eq!(contents("nav.xhtml", b"<nav"), []);
+    }
+
+    #[test]
+    fn links_out_lead_to_the_exit() {
+        let led = |text: &str| lead_out("a.xhtml", text.as_bytes(), "/x#").map(|led| String::from_utf8(led).unwrap());
+        let whole = "\u{feff}<!DOCTYPE html><html xmlns='http://www.w3.org/1999/xhtml'><p title='https://a.b'>ä</p>\
+            <?x?><a id=\"1\" href = 'HTTPS://a.b/?c&amp;d'>ü</a><a href=\"c.xhtml#d\"/></html>";
+        assert_eq!(led(whole).unwrap(), whole.replace("HTTPS://a.b/?c&amp;d", "/x#HTTPS%3A%2F%2Fa%2Eb%2F%3Fc%26d"));
+        let svg = |link: &str| {
+            format!(
+                "<s:svg xmlns:s='http://www.w3.org/2000/svg' xmlns:x='http://www.w3.org/1999/xlink'><s:a {link}/></s:svg>"
+            )
+        };
+        for (link, out) in [
+            ("x:href='//a.b'", "x:href='/x#https%3A%2F%2Fa%2Eb'"),
+            ("x:href='\\/a.b' href=' mailto:a'", "x:href='/x#https%3A%5C%2Fa%2Eb' href='/x#mailto%3Aa'"),
+            ("href='ht&#9;tp://a'", "href='/x#http%3A%2F%2Fa'"),
+        ] {
+            assert_eq!(led(&svg(link)).unwrap(), svg(out));
+        }
+        for link in ["href='#a'", "href=''", "href='data:image/png,x'", "href='a:/b' xml:lang='x'"] {
+            assert_eq!(led(&svg(link)).is_some(), link.contains("a:/"), "{link}");
+        }
     }
 }
