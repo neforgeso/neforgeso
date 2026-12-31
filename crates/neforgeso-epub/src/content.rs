@@ -429,7 +429,7 @@ impl<'a> Checker<'a> {
                     self.address(file, line, value, Use::Load);
                 }
                 "srcset" | "imagesrcset" => {
-                    srcset(value).iter().for_each(|url| self.address(file, line, url, Use::Load));
+                    srcset(value).for_each(|url| self.address(file, line, url, Use::Load));
                 }
                 // Many attributes of SVG are style.
                 _ if tag.namespace != XHTML && value.contains('(') => {
@@ -639,22 +639,23 @@ pub(crate) fn scheme(url: &str) -> Option<String> {
     word.then(|| scheme.to_ascii_lowercase())
 }
 
-/// The addresses in a `srcset`: each up to a space, with a comma after its size.
-fn srcset(value: &str) -> Vec<&str> {
-    let (mut found, mut rest) = (Vec::new(), value);
-    loop {
+/// The addresses in a `srcset`: each up to a space, with a comma after its size. One by one, as a list of them could take
+/// many times the memory of the text.
+fn srcset(value: &str) -> impl Iterator<Item = &str> {
+    let mut rest = value;
+    std::iter::from_fn(move || {
         rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
         if rest.is_empty() {
-            return found;
+            return None;
         }
         let end = rest.find(|c: char| c.is_ascii_whitespace()).unwrap_or(rest.len());
         let url = &rest[..end];
-        found.push(url.trim_end_matches(','));
         rest = &rest[end..];
         if !url.ends_with(',') {
             rest = rest.find(',').map_or("", |comma| &rest[comma..]);
         }
-    }
+        Some(url.trim_end_matches(','))
+    })
 }
 
 /// The file an address in `from` leads to, if it stays in the book.
@@ -700,6 +701,7 @@ mod tests {
         for out in ["../../../d", "/a/b/c.xhtml", "x%2Fy", "https:x", "\\x", ".//d", "d/"] {
             assert_eq!(to(out), None, "{out}");
         }
+        let srcset = |value| srcset(value).collect::<Vec<_>>();
         assert_eq!(srcset("a.png 1x, b,c.png 2x,d.png"), ["a.png", "b,c.png", "d.png"]);
         assert_eq!(srcset("data:image/png;base64,AA== 1x, , b.png,"), ["data:image/png;base64,AA==", "b.png"]);
         for (rel, usage) in [
