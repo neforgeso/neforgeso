@@ -50,6 +50,7 @@ jobs:
           pnpm api
           git diff --exit-code src/lib/api-types.ts
           pnpm check
+          pnpm test
           pnpm build
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install

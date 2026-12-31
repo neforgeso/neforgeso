@@ -55,7 +55,7 @@ here, one point per rule with its reason.
 
 - `cargo fmt --check`, `cargo clippy --locked --all-targets` and `cargo test --locked`; `cargo deny check`; `scripts/check-age.py` after a
   change of `Cargo.lock`.
-- The web app, in `web/`: `pnpm check` and `pnpm build` (into `crates/neforgeso-web/web`, not committed). After a change of the interface
+- The web app, in `web/`: `pnpm check`, `pnpm test` and `pnpm build` (into `crates/neforgeso-web/web`, not committed). After a change of the interface
   `nefo openapi > api/openapi.json`, then `pnpm api`; a test and CI compare both.
 - Books are strangers' work: whatever serves or shows them keeps `BOOK_POLICY`, the frame's `sandbox` without `allow-scripts`, and the checks in `guard.rs`.
 - Tests never touch the system's key store: `Secrets::Folder`, or `NEFO_KEYS` for the program.

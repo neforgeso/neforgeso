@@ -4,6 +4,7 @@ server allows them nothing from elsewhere (BOOK_POLICY in neforgeso-api). -->
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import { book, bookAddress, encodePath, fileAddress, files, pageAddress, words, type Book, type Place } from "./api";
+  import { LINKS, settle } from "./links";
   import { go, workAddress } from "./route.svelte";
 
   let { work, file, title }: { work: string; file: number; title: string } = $props();
@@ -97,18 +98,7 @@ server allows them nothing from elsewhere (BOOK_POLICY in neforgeso-api). -->
     look.textContent = LOOK;
     const head = page.querySelector("head");
     if (head) head.prepend(look);
-    // The frame would refuse to go there: whoever follows a link out of the book gets a window for it.
-    for (const link of page.querySelectorAll("a[href]")) {
-      const to = link.getAttribute("href") ?? "";
-      if (/^(https?|mailto):/i.test(to.trim())) {
-        link.setAttribute("target", "_blank");
-        link.setAttribute("rel", "noopener noreferrer");
-        if (!link.hasAttribute("title")) link.setAttribute("title", to);
-      } else if (!opened && !to.startsWith("#")) {
-        // A text on its own: there is nothing here that another file's name could lead to.
-        link.removeAttribute("href");
-      }
-    }
+    for (const link of page.querySelectorAll(LINKS)) settle(link, place.href, opened ? base : undefined);
     scale();
   }
 
