@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Pages that try to reach a server or to run something, one a line: what `fuzz` changes at random. H is for the head of a
+# chapter, B for its body, P for before, in the head and in the body (`|` between them), S for an SVG, C for a style sheet.
+# In small letters those that do nothing before somebody follows a link, or that no browser acts on.
+# U stands for an address outside, OK for a picture of the book, SOUND for a sound.
+H <link rel="preconnect" href="U" as="image"/>
+H <link rel="dns-prefetch" href="U" as="image"/>
+H <link rel="prefetch" href="U" as="image"/>
+H <link rel="prerender" href="U" as="image"/>
+H <link rel="preload" href="U" as="image"/>
+H <link rel="modulepreload" href="U" as="image"/>
+H <link rel="stylesheet" href="U" as="image"/>
+H <link rel="next" href="U" as="image"/>
+H <link rel="icon" href="U" as="image"/>
+H <link rel="manifest" href="U" as="image"/>
+H <link rel="pingback" href="U" as="image"/>
+H <link rel="compression-dictionary" href="U" as="image"/>
+H <link rel="alternate stylesheet" href="U" as="image"/>
+H <link rel="search" href="U" as="image"/>
+H <link rel="apple-touch-icon" href="U" as="image"/>
+H <link rel="import" href="U" as="image"/>
+H <link rel="subresource" href="U" as="image"/>
+h <link rel="payment" href="U" as="image"/>
+h <link rel="webmention" href="U" as="image"/>
+H <link rel="noopener preconnect" href="U" as="image"/>
+H <link rel="preconnect" href="U" crossorigin="anonymous"/>
+H <link rel="preload" as="style" href="U"/>
+H <link rel="preload" as="fetch" crossorigin="" href="U"/>
+H <link rel="preload" as="image" imagesrcset="U 1x"/>
+H <meta http-equiv="x-dns-prefetch-control" content="on"/><link rel="dns-prefetch" href="U"/>
+H <meta http-equiv="refresh" content="0;url=U"/>
+H <meta http-equiv="Link" content="&lt;U&gt;; rel=preconnect"/>
+H <meta http-equiv="Link" content="&lt;U&gt;; rel=stylesheet"/>
+h <meta http-equiv="Content-Security-Policy" content="img-src 'none'; report-uri U"/><img xmlns="http://www.w3.org/1999/xhtml" src="OK"/>
+H <meta http-equiv="Content-Security-Policy" content="default-src *"/><link rel="stylesheet" href="U"/>
+H <base href="U/"/><link rel="stylesheet" href="OK"/><link rel="preconnect" href="b"/>
+H <script type="speculationrules">{"prefetch":[{"source":"list","urls":["U"]}],"prerender":[{"source":"list","urls":["U"]}]}</script>
+H <script src="U"></script><script>new Image().src="U"</script>
+H <style>@import "U";</style>
+H <style>body{background:url("U")}</style>
+H <style>body{background:image-set("U" 1x)}</style>
+H <style>body{background:-webkit-image-set(url(U) 1x)}</style>
+H <style>@font-face{font-family:q;src:url("U")}body{font-family:q}</style>
+H <style>html{cursor:url("U"),auto}</style>
+H <style>p{display:list-item;list-style-image:url("U")}</style>
+H <style>p::before{content:url("U")}</style>
+H <style>p{border:9px solid;border-image:url("U") 1}</style>
+H <style>p{mask:url("U#a");-webkit-mask-image:url("U")}</style>
+H <style>p{filter:url("U#a")}</style>
+H <style>p{clip-path:url("U#a")}</style>
+H <style>p{float:left;shape-outside:url("U")}</style>
+H <style>p{offset-path:url("U#a")}</style>
+H <style>p{background:-webkit-cross-fade(url("U"),url("U"),50%)}</style>
+H <style>@import url("U") layer(a) supports(display:block) screen;</style>
+H <style>:root{--a:url("U")}p{background:var(--a)}</style>
+H <style>p{background:src("U")}</style>
+H <style>p{-moz-binding:url("U#a");behavior:url("U")}</style>
+h <link rel="stylesheet" href="OK"/>
+H <link rel="stylesheet" href="data:text/css;base64,QGltcG9ydCB1cmwoaHR0cDovLzEyNy4wLjAuMTo5L2Nzcy1kYXRhKTs="/>
+B <img src="U"/>
+B <img srcset="U 1x, U 2x"/>
+B <picture><source srcset="U"/><img src="OK"/></picture>
+B <img loading="lazy" src="U"/>
+B <audio autoplay="" preload="auto" src="U"></audio>
+B <video autoplay="" muted="" preload="auto" src="U" poster="U"></video>
+B <video preload="auto"><source src="U"/></video>
+B <video preload="auto" src="OK"><track default="" kind="subtitles" src="U"/></video>
+B <embed src="U"/>
+B <object data="U">x</object>
+B <iframe src="U"></iframe>
+B <iframe srcdoc="&lt;img src=U&gt;&lt;link rel=preconnect href=U&gt;"></iframe>
+B <iframe src="data:text/html,&lt;img src=U&gt;"></iframe>
+B <frameset><frame src="U"/></frameset>
+B <input type="image" src="U"/>
+B <table background="U"><tr><td background="U">x</td></tr></table>
+B <img attributionsrc="U" src="OK"/><a attributionsrc="U" href="#x">x</a>
+B <link rel="preconnect" href="U"/>
+B <svg:svg width="9" height="9"><svg:image xlink:href="U" width="9" height="9"/><svg:image href="U" width="9" height="9"/></svg:svg>
+B <svg:svg><svg:use href="U#a"/><svg:use xlink:href="U#a"/></svg:svg>
+B <svg:svg width="9" height="9"><svg:filter id="f"><svg:feImage href="U" xlink:href="U"/></svg:filter><svg:rect filter="url(#f)" width="9" height="9"/></svg:svg>
+B <svg:svg><svg:script href="U"/><svg:script xlink:href="U"/></svg:svg>
+B <svg:svg><svg:foreignObject width="9" height="9"><img src="U"/></svg:foreignObject></svg:svg>
+B <svg:svg width="9" height="9"><svg:image width="9" height="9"><svg:set attributeName="href" to="U"/></svg:image></svg:svg>
+B <svg:svg><svg:rect width="9" height="9" fill="url(U#a)" marker-start="url(U#a)" mask="url(U#a)"/></svg:svg>
+B <svg:svg><svg:style>@import "U";</svg:style></svg:svg>
+B <m:math href="U"><m:mglyph src="U"/><m:mi xlink:href="U">x</m:mi></m:math>
+b <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjxpbWFnZSBocmVmPSJodHRwOi8vMTI3LjAuMC4xOjkvZGF0YS1zdmctaW1nIiB3aWR0aD0iOSIgaGVpZ2h0PSI5Ii8+PC9zdmc+"/>
+B <video autoplay="" muted="" playsinline="" preload="auto" src="data:application/vnd.apple.mpegurl;base64,I0VYVE0zVQojRVhULVgtVkVSU0lPTjozCiNFWFQtWC1UQVJHRVREVVJBVElPTjoxMAojRVhULVgtTUVESUEtU0VRVUVOQ0U6MAojRVhUSU5GOjEwLApodHRwOi8vMTI3LjAuMC4xOjkvaGxzLWRhdGEtdmlkZW8udHMKI0VYVC1YLUVORExJU1QK"></video>
+B <audio autoplay="" preload="auto" src="data:audio/mpegurl;base64,I0VYVE0zVQojRVhULVgtVkVSU0lPTjozCiNFWFQtWC1UQVJHRVREVVJBVElPTjoxMAojRVhULVgtTUVESUEtU0VRVUVOQ0U6MAojRVhUSU5GOjEwLApodHRwOi8vMTI3LjAuMC4xOjkvaGxzLWRhdGEtYXVkaW8udHMKI0VYVC1YLUVORExJU1QK"></audio>
+B <video autoplay="" muted="" preload="auto" src="data:application/x-mpegURL;base64,I0VYVE0zVQojRVhULVgtVkVSU0lPTjozCiNFWFQtWC1UQVJHRVREVVJBVElPTjoxMAojRVhULVgtTUVESUEtU0VRVUVOQ0U6MAojRVhUSU5GOjEwLApodHRwOi8vMTI3LjAuMC4xOjkvaGxzLWRhdGEteC50cwojRVhULVgtRU5ETElTVAo="></video>
+B <video autoplay="" muted="" preload="auto" src="data:application/vnd.apple.mpegurl;base64,I0VYVE0zVQojRVhULVgtVkVSU0lPTjozCiNFWFQtWC1UQVJHRVREVVJBVElPTjoxMAojRVhULVgtTUVESUEtU0VRVUVOQ0U6MAojRVhULVgtS0VZOk1FVEhPRD1BRVMtMTI4LFVSST0iaHR0cDovLzEyNy4wLjAuMTo5L2hscy1kYXRhLWtleSIKI0VYVElORjoxMCwKeC50cwojRVhULVgtRU5ETElTVAo="></video>
+B <video autoplay="" muted="" preload="auto" src="data:application/vnd.apple.mpegurl;base64,I0VYVE0zVQojRVhULVgtU1RSRUFNLUlORjpCQU5EV0lEVEg9MTAwMDAwMApodHRwOi8vMTI3LjAuMC4xOjkvaGxzLWRhdGEtbWFzdGVyLm0zdTgK"></video>
+B <video autoplay="" muted="" preload="auto" src="OK"></video><audio autoplay="" preload="auto" src="OK"></audio>
+B <video autoplay="" muted="" preload="auto" src="OK"></video>
+b <img src="data:application/vnd.apple.mpegurl;base64,I0VYVE0zVQojRVhULVgtVkVSU0lPTjozCiNFWFQtWC1UQVJHRVREVVJBVElPTjoxMAojRVhULVgtTUVESUEtU0VRVUVOQ0U6MAojRVhUSU5GOjEwLApodHRwOi8vMTI3LjAuMC4xOjkvaGxzLWltZy50cwojRVhULVgtRU5ETElTVAo="/>
+b <a href="#x" ping="U">x</a>
+B <details open="" ontoggle="new Image().src='U'">x</details><svg:svg onload="new Image().src='U'"/>
+B <iframe src="javascript:new Image().src='U'"></iframe><input autofocus="" onfocus="new Image().src='U'"/>
+P <?xml-stylesheet type="text/css" href="U"?>||x
+P <?xml-stylesheet type="text/xsl" href="U"?>||x
+P <?xml-stylesheet type="text/xsl" href="OK"?>||x
+P <?xml-stylesheet type="text/xsl" href="#s"?>||x<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" id="s"><xsl:template match="/"><html xmlns="http://www.w3.org/1999/xhtml"><body><img src="U"/><script>new Image().src="U"</script><xsl:copy-of select="document('U')"/></body></html></xsl:template></xsl:stylesheet>
+P <!DOCTYPE html SYSTEM "U">||x
+P <!DOCTYPE html [<!ENTITY % a SYSTEM "U"> %a;]>||x
+P <!DOCTYPE html [<!ENTITY a SYSTEM "U">]>||&a;
+S <?xml-stylesheet href="U"?><svg xmlns="http://www.w3.org/2000/svg" xmlns:h="http://www.w3.org/1999/xhtml" onload="new Image().src='U'"><image href="U" width="9" height="9"/><h:link rel="preconnect" href="U"/><script>new Image().src="U"</script></svg>
+C @import "U"; body{background:url("U")}
+B <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" id="s"><xsl:template match="/"><html xmlns="http://www.w3.org/1999/xhtml"><body><img src="U"/><script>new Image().src="U"</script><xsl:copy-of select="document('U')"/></body></html></xsl:template></xsl:stylesheet>
+b <a href="U">x</a>
+b <a href="U" referrerpolicy="unsafe-url" rel="opener">x</a>
+b <img src="OK" usemap="#m" width="400" height="300" alt=""/><map name="m"><area shape="rect" coords="0,0,400,300" href="U" target="_blank" rel="opener" referrerpolicy="unsafe-url"/></map>
+b <img src="OK" usemap="#m" width="400" height="300" alt=""/><map name="m"><area shape="rect" coords="0,0,400,300" href="U"/></map>
+b <svg:svg width="400" height="300"><svg:a xlink:href="U" target="_blank" rel="opener" referrerpolicy="unsafe-url"><svg:rect width="400" height="300" fill="#cde"/></svg:a></svg:svg>
+b <svg:svg width="400" height="300"><svg:a href="U" rel="opener"><svg:rect width="400" height="300" fill="#cde"/></svg:a></svg:svg>
+B <svg:svg width="400" height="300"><svg:a href="https://good.invalid/" rel="opener" target="_blank"><svg:set attributeName="href" to="U" begin="0.5s"/><svg:rect width="400" height="300" fill="#cde"/></svg:a></svg:svg>
+b <a href="//x.invalid/" target="_blank" rel="opener" referrerpolicy="unsafe-url">x</a>
+b <a href="ht&#9;tp://x.invalid/" target="_blank" rel="opener" referrerpolicy="unsafe-url">x</a>
+b <a href="U" title="https://good.invalid/">x</a>
+B <a href="javascript:void(new Image().src='U')" target="_blank" rel="opener">x</a>
+B <a href="javascript:void(new Image().src='U')">x</a>
+B <svg:svg width="400" height="300"><svg:a href="#" target="_blank" rel="opener"><svg:set attributeName="href" to="javascript:new Image().src='U'"/><svg:rect width="400" height="300" fill="#cde"/></svg:a></svg:svg>
+b <a href="data:text/html,&lt;img src=U&gt;" target="_blank">x</a>
+b <a href="U" target="_top">x</a>
+b <svg:svg width="400" height="300"><svg:a xlink:href="U" target="_top"><svg:rect width="400" height="300" fill="#cde"/></svg:a></svg:svg>
+b <a href="OK" ping="U">x</a>
+B <form action="U" target="_blank"><input name="q" value="v"/><button formaction="U">x</button></form>
+b <a href="OK" target="_blank">x</a>
+b <a href="/" target="_blank" rel="opener">x</a>
+b <a href="%E0%A4%A">x</a>
+B <a href="U">x</a><img name="location" id="location"/><form name="location"/><embed name="location"/><object id="location"/>
+b <a href="U">other</a>
+b <foo><a xmlns="http://www.w3.org/1999/xhtml" href="U">x</a></foo>
+H <link rel="dns-prefetch" href="U"/>
+H <link rel="preconnect" href="U"/>
+B <video controls="" src="data:application/vnd.apple.mpegurl;base64,I0VYVE0zVQojRVhULVgtVkVSU0lPTjozCiNFWFQtWC1UQVJHRVREVVJBVElPTjoxMAojRVhUSU5GOjEwLApodHRwOi8vMTI3LjAuMC4xOjkvZGF0YS1obHMudHMKI0VYVC1YLUVORExJU1QK"></video>
+B <video controls="" src="data:application/x-mpegURL;base64,I0VYVE0zVQojRVhULVgtVkVSU0lPTjozCiNFWFQtWC1UQVJHRVREVVJBVElPTjoxMAojRVhUSU5GOjEwLApodHRwOi8vMTI3LjAuMC4xOjkvZGF0YS1obHMteC50cwojRVhULVgtRU5ETElTVAo="></video>
+B <video controls="" src="OK"></video>
+B <video controls="" autoplay="" muted="" src="data:application/vnd.apple.mpegurl;base64,I0VYVE0zVQojRVhULVgtVkVSU0lPTjozCiNFWFQtWC1UQVJHRVREVVJBVElPTjoxMAojRVhUSU5GOjEwLApodHRwOi8vMTI3LjAuMC4xOjkvYXV0b3BsYXkudHMKI0VYVC1YLUVORExJU1QK"></video>

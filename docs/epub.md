@@ -30,7 +30,7 @@ It does not protect readers by itself. A program that shows books has to check t
    written into an address (`data:`), and an MP4 names no other file its sound is in.
    Links to follow by hand may lead anywhere, and `<link>` may say where something is, but only with words that load nothing, such as `license`.
 7. **Clean XML.** Documents are well-formed and in UTF-8, style sheets in UTF-8, too. The only document type is `<!DOCTYPE html>`, and only `&amp;`, `&lt;`, `&gt;`, `&apos;` and
-   `&quot;` are named entities: write `&#160;`, not `&nbsp;`. Processing instructions are skipped. Chapters say the same when a program reads them as HTML:
+   `&quot;` are named entities: write `&#160;`, not `&nbsp;`. Processing instructions are skipped, but none may stand in a `<style>`. Chapters say the same when a program reads them as HTML:
    - names in lower case, and no `<title/>`, `<style/>` or `<noscript/>`: write `<title></title>`;
    - no comment that begins with `>`, and no `>` in a processing instruction or, outside of `<style>`, in a CDATA section;
    - no comments in `<title>`, `<style>` and `<noscript>`, and no elements in `<style>`;
@@ -49,6 +49,9 @@ So for a book from a source that builds its files anew from time to time, the sp
 They were tried on 2026-12-28 on 105 books. All 60 taken at random from Project Gutenberg, in twelve languages, keep them. Of the 45 samples of the
 [EPUB 3 Community Group](https://github.com/IDPF/epub3-samples), which show off what EPUB can do, 20 do.
 They were made stricter on the same day, after a review had found ways around them. That refused one more sample, whose file declared as a font does not begin like one.
+
+On 2026-12-31 the check was tried with books made at random, and what it let pass was read with the parsers of Firefox and Servo and opened in Chromium, Firefox and
+WebKit. That closed seven more ways around the rules. A short run of it is part of the tests (`crates/neforgeso-epub/tests/fuzz`).
 
 - **OPEN:** books from publishers and other programs than Project Gutenberg's have not been tried, nor have the results been compared with [EPUBCheck](https://www.w3.org/publishing/epubcheck/).
 - **OPEN:** picture books whose pages are pictures or SVG instead of XHTML are refused by rule 4.

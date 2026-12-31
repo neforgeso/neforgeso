@@ -58,6 +58,7 @@ here, one point per rule with its reason.
 - The web app, in `web/`: `pnpm check`, `pnpm test` and `pnpm build` (into `crates/neforgeso-web/web`, not committed). After a change of the interface
   `nefo openapi > api/openapi.json`, then `pnpm api`; a test and CI compare both.
 - Books are strangers' work: whatever serves or shows them keeps `BOOK_POLICY`, the frame's `sandbox` without `allow-scripts`, and the checks in `guard.rs`.
+- After a change of `neforgeso-epub`, a long run of its test with random books, in a release build: how, says the head of `crates/neforgeso-epub/tests/fuzz/main.rs`.
 - Tests never touch the system's key store: `Secrets::Folder`, or `NEFO_KEYS` for the program.
 - `crates/neforgeso-core/tests/vectors.json` is written by an ignored test (`write_vectors`), only when a case is added.
 - Where the protocol leaves something open, the code says so in a comment with **OPEN**; `docs/protocol.md` changes only after consultation with the maintainer.
