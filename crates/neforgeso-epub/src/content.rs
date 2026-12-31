@@ -366,7 +366,8 @@ impl<'a> Checker<'a> {
     fn style(&mut self, document: &Document<'a>, style: &Style, to: usize) {
         let line = |line: usize| style.line.map(|from| from + line - 1);
         let written = document.source.get(style.from..to).unwrap_or_default();
-        if document.chapter && written.contains("<?") {
+        // It was blanked out before, but a browser takes it out: what is around it may be one word there.
+        if written.contains("<?") {
             self.report.refuse(Rule::Xml, document.file, style.line, "a processing instruction inside `<style>`");
         }
         let before = self.report.count();

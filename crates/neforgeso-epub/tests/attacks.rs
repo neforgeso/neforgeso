@@ -503,6 +503,8 @@ fn pictures_that_are_pages() {
             Rule::Local,
         ),
         ("<h:link xmlns:h=\"http://www.w3.org/1999/xhtml\" rel=\"icon\" REL=\"license\" href=\"U\"/>", Rule::Local),
+        ("<style>@imp<?x?>ort 'U';</style>", Rule::Xml),
+        ("<style>rect { fill: url<?x?>(U) }</style>", Rule::Xml),
     ] {
         refused(&changed("tree.svg", MARK, &svg.replace('U', EVIL)), rule, "", svg);
     }
