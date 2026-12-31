@@ -494,6 +494,20 @@ fn sounds_that_are_no_files_of_sound() {
     kept(&check(&edited(&changes, &[("OPS/z.mp3", "ID3")])), "a sound");
 }
 
+/// What only an SVG may have, as no program reads it as HTML.
+#[test]
+fn pictures_that_are_pages() {
+    for (svg, rule) in [
+        (
+            "<h:link xmlns:h=\"http://www.w3.org/1999/xhtml\" REL=\"license\" rel=\"preconnect\" href=\"U\"/>",
+            Rule::Local,
+        ),
+        ("<h:link xmlns:h=\"http://www.w3.org/1999/xhtml\" rel=\"icon\" REL=\"license\" href=\"U\"/>", Rule::Local),
+    ] {
+        refused(&changed("tree.svg", MARK, &svg.replace('U', EVIL)), rule, "", svg);
+    }
+}
+
 #[test]
 fn what_is_no_xml() {
     for body in ["<?1 x?>", "<?x \u{1}?>", "<?x+y?>", "<?x"] {

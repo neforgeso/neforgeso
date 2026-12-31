@@ -189,6 +189,12 @@ fn attribute<'a>(tag: &'a Tag, name: &str) -> Option<&'a str> {
     all.find(|one| one.prefix.is_empty() && one.local.eq_ignore_ascii_case(name)).map(|one| one.value.as_str())
 }
 
+/// What the `rel` of a `<link>` says. In an SVG there may be a `REL` beside it, and which one counts is not asked: all do.
+fn relations(tag: &Tag) -> String {
+    let all = tag.attributes.iter().filter(|one| one.prefix.is_empty() && one.local.eq_ignore_ascii_case("rel"));
+    all.map(|one| one.value.as_str()).collect::<Vec<_>>().join(" ")
+}
+
 /// Whether an element belongs to another vocabulary, as those in the `<metadata>` of an SVG do: its name means nothing here.
 /// In a chapter it needs a prefix for that, as HTML knows no namespaces.
 fn is_foreign(tag: &Tag, chapter: bool) -> bool {
@@ -405,7 +411,7 @@ impl<'a> Checker<'a> {
                 "href" => {
                     let usage = match name {
                         "a" | "area" => Use::Link,
-                        "link" => link(self::attribute(tag, "rel").unwrap_or_default()),
+                        "link" => link(&relations(tag)),
                         "use" => Use::Part,
                         _ if tag.namespace == MATHML => Use::Link,
                         _ => Use::Load,
