@@ -92,29 +92,53 @@ fn smuggle(home: &Path, name: &str, media: &str, bytes: &[u8]) -> String {
 const EVIL: &str = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>x</title><script>top.stolen = 1</script></head>
 <body onload="top.stolen = 1"><img src="http://example.org/x.png"/></body></html>"#;
 
+const CONTAINER: &str = r#"<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="o/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+
+fn packed(files: &[(&str, &str)]) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Vec::new(), "2026-01-01T00:00:00Z".parse().unwrap());
+    files.iter().for_each(|(name, content)| zip.add(name, content.as_bytes()).unwrap());
+    zip.finish().unwrap()
+}
+
 /// A book that breaks the profile in every way that matters here.
 fn evil_book() -> Vec<u8> {
-    let container = r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="o/book.opf"/></rootfiles></container>"#;
     let package = r#"<package xmlns="http://www.idpf.org/2007/opf" version="2.0"><manifest>
         <item id="a" href="a%20b.xhtml" media-type="application/xhtml+xml"/>
         <item id="h" href="page.html" media-type="text/html"/>
-        <item id="p" href="p.png" media-type="image/png"/>
         <item id="s" href="s.svg" media-type="image/svg+xml"/>
         </manifest><spine><itemref idref="a"/></spine></package>"#;
-    let mut zip = ZipWriter::new(Vec::new(), "2026-01-01T00:00:00Z".parse().unwrap());
-    for (name, content) in [
+    packed(&[
         ("mimetype", "application/epub+zip"),
-        ("META-INF/container.xml", container),
+        ("META-INF/container.xml", CONTAINER),
         ("o/book.opf", package),
         ("o/a b.xhtml", EVIL),
         ("o/page.html", EVIL),
-        ("o/p.png", EVIL),
         ("o/s.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>1</script></svg>"),
-        ("o/unlisted.xhtml", EVIL),
-    ] {
-        zip.add(name, content.as_bytes()).unwrap();
-    }
-    zip.finish().unwrap()
+    ])
+}
+
+/// A book that keeps it, with `head` and `body` in its one chapter.
+fn book_with(head: &str, body: &str) -> Vec<u8> {
+    let package = r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+        <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:x:1</dc:identifier>
+        <dc:title>x</dc:title><dc:language>en</dc:language>
+        <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata><manifest>
+        <item id="n" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+        <item id="a" href="a%20b.xhtml" media-type="application/xhtml+xml"/>
+        <item id="s" href="s.svg" media-type="image/svg+xml"/>
+        </manifest><spine><itemref idref="a"/></spine></package>"#;
+    let nav = r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>x</title></head><body><nav epub:type="toc"><ol><li><a href="a%20b.xhtml">x</a></li></ol></nav></body></html>"#;
+    let chapter = format!(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>x</title>{head}</head><body>{body}</body></html>"#
+    );
+    packed(&[
+        ("mimetype", "application/epub+zip"),
+        ("META-INF/container.xml", CONTAINER),
+        ("o/book.opf", package),
+        ("o/nav.xhtml", nav),
+        ("o/a b.xhtml", &chapter),
+        ("o/s.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
+    ])
 }
 
 #[test]
@@ -167,7 +191,7 @@ fn strangers_pages_may_do_nothing() {
     let place = Place::new();
     place.kept("home", &["Faust"]);
     let home = place.0.join("home");
-    let book = smuggle(&home, "evil.epub", "application/epub+zip", &evil_book());
+    let book = smuggle(&home, "evil.epub", "application/epub+zip", &book_with("", "<p>x</p>"));
     let html = smuggle(&home, "evil.html", "text/html", EVIL.as_bytes());
     let strange = smuggle(&home, "x\"; filename=evil.html; a=\".svg", "image/svg+xml", EVIL.as_bytes());
     let server = Server::of(&home);
@@ -184,20 +208,15 @@ fn strangers_pages_may_do_nothing() {
         assert_eq!(answer.headers["cross-origin-resource-policy"], "same-origin");
         assert_eq!(answer.headers["cache-control"], "no-store");
     };
-    for (path, media) in [
-        ("o/a%20b.xhtml", "application/xhtml+xml; charset=utf-8"),
-        ("o/p.png", "image/png"),
-        ("o/s.svg", "image/svg+xml"),
-    ] {
+    for (path, media) in [("o/a%20b.xhtml", "application/xhtml+xml; charset=utf-8"), ("o/s.svg", "image/svg+xml")] {
         let page = server.get(&format!("/read/{book}/0/{path}"));
         assert_eq!((page.status, page.headers["content-type"].as_str()), (200, media), "{path}");
         policy(&page);
     }
-    // Of a type no book may have, not listed, or belonging to the packing.
-    for path in ["o/page.html", "o/unlisted.xhtml", "o/book.opf", "mimetype", "META-INF/container.xml", "", "o/"] {
+    // Not listed, or belonging to the packing.
+    for path in ["o/other.xhtml", "o/book.opf", "mimetype", "META-INF/container.xml", "", "o/"] {
         let page = server.get(&format!("/read/{book}/0/{path}"));
         assert_eq!(page.status, 404, "{path}");
-        assert!(!page.text().contains("stolen"));
     }
     let source = server.get(&format!("/files/{html}/0"));
     assert_eq!(source.headers["content-type"], "text/plain; charset=utf-8");
@@ -208,6 +227,42 @@ fn strangers_pages_may_do_nothing() {
     assert_eq!(strange.headers["content-type"], "application/octet-stream");
     let (how, name) = strange.headers["content-disposition"].split_once("filename*=UTF-8''").unwrap();
     assert!(how == "attachment; " && !name.contains(['"', '=', ';']), "{name}");
+}
+
+/// No policy keeps a browser from all of this, so a book that brings it is not shown, only handed out.
+#[test]
+fn books_that_break_the_profile_are_not_shown() {
+    let place = Place::new();
+    place.kept("home", &["Faust"]);
+    let home = place.0.join("home");
+    let book = |bytes: &[u8]| smuggle(&home, "a.epub", "application/epub+zip", bytes);
+    let evil = evil_book();
+    let mut works = vec![(book(&evil), evil.len())];
+    for (head, body) in [
+        (r#"<link rel="preconnect" href="http://example.org/"/>"#, ""),
+        (r#"<link rel="prerender" href="http://example.org/"/>"#, ""),
+        ("", r#"<link rel="license preconnect" href="http://example.org/"/>"#),
+        ("", r#"<iframe src="http://example.org/"></iframe>"#),
+        ("", r#"<iframe srcdoc="&lt;link rel=preconnect href=http://example.org/&gt;"></iframe>"#),
+    ] {
+        let bytes = book_with(head, body);
+        works.push((book(&bytes), bytes.len()));
+    }
+    let good = book(&book_with("", ""));
+    let server = Server::of(&home);
+    assert_eq!(server.get(&format!("/read/{good}/0/o/a%20b.xhtml")).status, 200);
+    for (work, size) in works {
+        for path in [
+            format!("/api/v1/works/{work}/files/0/book"),
+            format!("/read/{work}/0/o/a%20b.xhtml"),
+            format!("/read/{work}/0/o/s.svg"),
+        ] {
+            let answer = server.get(&path);
+            assert_eq!(answer.status, 422, "{path}");
+            assert!(answer.text().contains("breaks the rules"), "{}", answer.text());
+        }
+        assert_eq!(server.get(&format!("/files/{work}/0")).body.len(), size);
+    }
 }
 
 #[test]

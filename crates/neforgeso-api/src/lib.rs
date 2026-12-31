@@ -3,8 +3,8 @@
 //! (`api/openapi.json`), the pages of books under `/read`, files under `/files`, and the web app around them. It only
 //! reads, and works through `neforgeso-service`, like every interface.
 //!
-//! Books are written by strangers. Their pages run nothing and load nothing from elsewhere ([`BOOK_POLICY`]), whether they
-//! keep the profile or not.
+//! Books are written by strangers. Only those that keep the profile are shown, and even their pages may run nothing and
+//! load nothing from elsewhere ([`BOOK_POLICY`]).
 
 mod body;
 mod guard;

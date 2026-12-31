@@ -7,7 +7,7 @@ use kernoid_markup::xml::{Event, Tag};
 
 use crate::{
     Files, Report, archive,
-    content::{names_contents, resolve},
+    content::{self, names_contents, resolve},
     package, xml,
 };
 
@@ -26,8 +26,7 @@ pub struct Place {
     pub depth: usize,
 }
 
-/// A book for reading. It need not keep the profile, and nothing in it is made harmless: whoever shows it keeps scripts
-/// and the network shut.
+/// A book for reading. It keeps the profile; still, whoever shows it keeps scripts and the network shut as well.
 #[derive(Debug, Clone)]
 pub struct Book {
     files: Files,
@@ -41,12 +40,14 @@ impl Book {
     ///
     /// # Errors
     ///
-    /// What is wrong with it, if there is nothing to read in it.
+    /// What [`crate::check`] says, if the book breaks the profile: no policy keeps a browser from everything that the rules
+    /// refuse, and whoever kept the catalogue may not have checked it.
     pub fn open(book: &[u8]) -> Result<Self, Report> {
         let mut report = Report::default();
         let Some(files) = archive::read(book, &mut report) else { return Err(report) };
         let Some(package) = package::read(&files, &mut report) else { return Err(report) };
-        if package.order.is_empty() {
+        content::check(&files, &package, &mut report);
+        if report.count() > 0 || package.order.is_empty() {
             return Err(report);
         }
         let contents = package.nav.as_deref().map_or_else(Vec::new, |nav| contents(nav, &files[nav]));

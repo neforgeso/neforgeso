@@ -28,7 +28,7 @@ pub enum Unreadable {
     Missing,
     /// What is there has another hash than it should.
     Damaged,
-    /// A file that is no book, or a book that is broken; why.
+    /// A file that is no book, or a book that is broken or breaks the profile; why.
     Broken(String),
     Failed(StoreError),
 }
@@ -118,7 +118,7 @@ impl Shelf {
             let bytes = self.library.folder.small(&file.sha256, file.size)?.ok_or(Unreadable::Missing)?;
             let book = Book::open(&bytes).map_err(|report| {
                 let why = report.refused.first().map(|one| format!(": {one}")).unwrap_or_default();
-                Unreadable::Broken(format!("this book cannot be opened{why}"))
+                Unreadable::Broken(format!("this book breaks the rules for books and is not shown{why}"))
             })?;
             open.push((file.sha256, Arc::new(book)));
             let mut bytes = open.iter().map(|(_, book)| book.size()).sum::<usize>();

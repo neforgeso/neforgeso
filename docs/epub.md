@@ -9,7 +9,7 @@ Books are kept as EPUB, and in fifty years a program nobody has written yet has 
 `nefo add` takes in only books that keep a strict profile: **[EPUB 3.3](https://www.w3.org/TR/epub-33/) and the seven rules below.** It names every place that breaks one, with
 file and line, and it never changes a file. The profile is no part of [the protocol](protocol.md); a catalogue may ask for it.
 
-It is no protection for readers. A program that shows books has to keep scripts and the network shut itself, whatever a catalogue says.
+It does not protect readers by itself. A program that shows books has to check them again, as a catalogue may not have done so, and to keep scripts and the network shut as well.
 
 ## The rules
 

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The strict profile for books in EPUB (`docs/epub.md`): [`check`] reads a book and names every place that breaks one of
-//! its seven rules. It changes nothing and loads nothing. [`Book`] opens one for reading.
+//! its seven rules. It changes nothing and loads nothing. [`Book`] opens one for reading, if it breaks none.
 //!
-//! It helps whoever takes a book into a catalogue. A program that shows books must not rely on it: it has to keep
-//! scripts and the network shut itself.
+//! It helps whoever takes a book into a catalogue, and whoever shows one. A program that shows books must not rely on it
+//! alone: it has to keep scripts and the network shut as well.
 
 mod archive;
 mod book;
