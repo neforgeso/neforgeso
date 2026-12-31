@@ -28,6 +28,9 @@ export const book = (work: string, file: number) =>
 /** Where a file of a work is, as it is. */
 export const fileAddress = (work: string, file: number) => `/files/${encodeURIComponent(work)}/${file}`;
 
+/** Where a text in Markdown is, made into a page. */
+export const pageAddress = (work: string, file: number) => `/pages/${encodeURIComponent(work)}/${file}`;
+
 /** Where the files of a book are; their paths follow. */
 export const bookAddress = (work: string, file: number) => `/read/${encodeURIComponent(work)}/${file}/`;
 

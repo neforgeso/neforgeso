@@ -694,6 +694,9 @@ name = "kernoid-markup"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "023b71b67bcf23fc7862d133011c65ac66b62661b16f877c19b974958ce4de0c"
+dependencies = [
+ "kernoid-codec",
+]
 
 [[package]]
 name = "kernoid-runtime"
@@ -811,6 +814,7 @@ dependencies = [
  "futures-core",
  "kernoid-codec",
  "kernoid-core",
+ "kernoid-markup",
  "neforgeso-core",
  "neforgeso-service",
  "neforgeso-store",

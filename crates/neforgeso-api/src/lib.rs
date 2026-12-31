@@ -9,7 +9,11 @@
 mod body;
 mod guard;
 
-use std::{io, net::SocketAddr, sync::Arc};
+use std::{
+    io::{self, Read},
+    net::SocketAddr,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use axum::{
     Json, Router,
@@ -21,6 +25,7 @@ use axum::{
 };
 use kernoid_codec::percent;
 use kernoid_core::Sha256Hash;
+use kernoid_markup::markdown;
 use neforgeso_service::{Entry, Listed, OpenBook, Shelf, Unreadable, WorkFile};
 use serde::Serialize;
 use tokio::net::TcpListener;
@@ -36,6 +41,12 @@ pub const PORT: u16 = 18742;
 const BOOK_POLICY: &str = "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
     media-src 'self' data:; font-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; \
     sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox";
+
+/// The longest text in Markdown that is shown as a page; a longer one is shown as it is written. The page is made in
+/// memory, and a text made for it takes more than 400 times its size there.
+const MAX_MARKDOWN: u64 = 1 << 20;
+/// Held while a page is made from Markdown: a book could ask for many at once.
+static MAKING: Mutex<()> = Mutex::new(());
 
 /// The description of the interface in OpenAPI.
 #[derive(Debug, OpenApi)]
@@ -116,6 +127,8 @@ struct Right {
 enum Reading {
     /// Chapter by chapter, under `/read`.
     Book,
+    /// As a page made from Markdown, under `/pages`; as it is written, under `/files`.
+    Markdown,
     /// As plain text, under `/files`.
     Text,
     /// Only in another program: `/files` hands it out.
@@ -237,6 +250,7 @@ async fn catalogues(State(shelf): State<Arc<Shelf>>) -> Result<Json<Vec<Catalogu
 fn reading(file: &WorkFile) -> Reading {
     match file.media.as_str() {
         "application/epub+zip" => Reading::Book,
+        "text/markdown" if file.size <= MAX_MARKDOWN => Reading::Markdown,
         "application/json" | "application/xml" => Reading::Text,
         media if media.starts_with("text/") => Reading::Text,
         _ => Reading::Other,
@@ -301,7 +315,7 @@ async fn file(State(shelf): State<Arc<Shelf>>, Path((work, number)): Path<(Strin
     };
     let (media, how) = match reading(&file) {
         // Never as HTML: its source is shown.
-        Reading::Text => ("text/plain; charset=utf-8", "inline"),
+        Reading::Text | Reading::Markdown => ("text/plain; charset=utf-8", "inline"),
         _ => ("application/octet-stream", "attachment"),
     };
     let name = file.path.rsplit('/').next().unwrap_or_default();
@@ -315,6 +329,36 @@ async fn file(State(shelf): State<Arc<Shelf>>, Path((work, number)): Path<(Strin
         (header::CONTENT_LENGTH, file.size.to_string()),
     ];
     (headers, body::of(reader)).into_response()
+}
+
+/// A text in Markdown as a page. HTML in it is shown as it is written.
+async fn markdown_page(State(shelf): State<Arc<Shelf>>, Path((work, number)): Path<(String, usize)>) -> Response {
+    let work = match work_id(&work) {
+        Ok(work) => work,
+        Err(wrong) => return in_words(wrong),
+    };
+    let page = beside(&shelf, move |shelf| {
+        let (file, reader) = shelf.read(&work, number)?;
+        if reading(&file) != Reading::Markdown {
+            return Err(Wrong(StatusCode::NOT_FOUND, "this is no text in Markdown that can be shown".into()));
+        }
+        let mut text = Vec::new();
+        // Read to its end, where the hash is compared.
+        reader.take(MAX_MARKDOWN + 1).read_to_end(&mut text).map_err(|_| Unreadable::Damaged)?;
+        let _one = MAKING.lock().unwrap_or_else(PoisonError::into_inner);
+        let body = markdown::to_html(&String::from_utf8_lossy(&text), markdown::Options::gfm());
+        Ok(format!(
+            "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title></title></head><body dir=\"auto\">\n{body}</body></html>\n"
+        ))
+    });
+    match page.await {
+        Ok(page) => {
+            let headers =
+                [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CONTENT_SECURITY_POLICY, BOOK_POLICY)];
+            (headers, page).into_response()
+        }
+        Err(wrong) => in_words(wrong),
+    }
 }
 
 async fn description() -> Response {
@@ -336,6 +380,7 @@ fn router(shelf: Shelf, address: SocketAddr) -> Router {
     Router::new()
         .nest("/api/v1", api)
         .nest("/read", Router::new().route("/{work}/{number}/{*path}", get(page)).fallback(no_route))
+        .nest("/pages", Router::new().route("/{work}/{number}", get(markdown_page)).fallback(no_route))
         .nest("/files", Router::new().route("/{work}/{number}", get(file)).fallback(no_route))
         .fallback(get(neforgeso_web::web_app))
         .layer(middleware::from_fn_with_state(guard::Hosts::of(address), guard::layer))

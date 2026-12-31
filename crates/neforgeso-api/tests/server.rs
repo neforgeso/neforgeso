@@ -210,6 +210,39 @@ fn strangers_pages_may_do_nothing() {
     assert!(how == "attachment; " && !name.contains(['"', '=', ';']), "{name}");
 }
 
+#[test]
+fn markdown_is_a_page_and_nothing_in_it_is_html() {
+    let place = Place::new();
+    place.kept("home", &["Faust"]);
+    let home = place.0.join("home");
+    let text = "# Ü\n\n*Hello* <script>top.stolen = 1</script> [x](javascript:alert(1)) ![y](https://example.org/y.png)\n\n<img src=x onerror=alert(1)>\n";
+    let work = smuggle(&home, "a.md", "text/markdown", text.as_bytes());
+    let long = smuggle(&home, "long.md", "text/markdown", "a\n".repeat(1 << 20).as_bytes());
+    let html = smuggle(&home, "a.html", "text/html", EVIL.as_bytes());
+    let server = Server::of(&home);
+    assert_eq!(server.get(&format!("/api/v1/works/{work}/files")).json()[0]["reading"], "markdown");
+    let page = server.get(&format!("/pages/{work}/0"));
+    assert_eq!((page.status, page.headers["content-type"].as_str()), (200, "text/html; charset=utf-8"));
+    assert_eq!(
+        page.headers["content-security-policy"],
+        server.get(&format!("/files/{html}/0")).headers["content-security-policy"]
+    );
+    let shown = page.text();
+    assert!(shown.contains("<h1>Ü</h1>") && shown.contains("<em>Hello</em>"), "{shown}");
+    assert!(!shown.contains("<script") && !shown.contains("<img src=x") && !shown.contains("javascript:"), "{shown}");
+    assert_eq!(server.get(&format!("/files/{work}/0")).text(), text);
+    // Too long, or another kind of text: only as it is written.
+    assert_eq!(server.get(&format!("/api/v1/works/{long}/files")).json()[0]["reading"], "text");
+    for other in [long, html] {
+        assert_eq!(server.get(&format!("/pages/{other}/0")).status, 404);
+    }
+    // Damage is said before anything is shown.
+    let path =
+        files(&home, 0).into_iter().find(|path| fs::read(path).is_ok_and(|bytes| bytes == text.as_bytes())).unwrap();
+    flip(&path);
+    assert_eq!(server.get(&format!("/pages/{work}/0")).status, 500);
+}
+
 /// Any page in the same browser can send requests here. None may learn what is in the library.
 #[test]
 fn only_its_own_pages_are_answered() {

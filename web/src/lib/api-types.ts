@@ -121,7 +121,7 @@ export interface components {
          * @description How a file can be read here.
          * @enum {string}
          */
-        Reading: "book" | "text" | "other";
+        Reading: "book" | "markdown" | "text" | "other";
         /** @description What a catalogue has recorded about the rights in a work. */
         Right: {
             /** @description The licence by its SPDX name. */

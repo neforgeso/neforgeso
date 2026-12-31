@@ -330,6 +330,7 @@
         "description": "How a file can be read here.",
         "enum": [
           "book",
+          "markdown",
           "text",
           "other"
         ]

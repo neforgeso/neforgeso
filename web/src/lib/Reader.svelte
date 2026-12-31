@@ -3,7 +3,7 @@
 server allows them nothing from elsewhere (BOOK_POLICY in neforgeso-api). -->
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import { book, bookAddress, encodePath, fileAddress, files, words, type Book, type Place } from "./api";
+  import { book, bookAddress, encodePath, fileAddress, files, pageAddress, words, type Book, type Place } from "./api";
   import { go, workAddress } from "./route.svelte";
 
   let { work, file, title }: { work: string; file: number; title: string } = $props();
@@ -46,6 +46,8 @@ server allows them nothing from elsewhere (BOOK_POLICY in neforgeso-api). -->
     const kind = (await files(work))[file]?.reading;
     if (kind === "text") {
       start = fileAddress(work, file);
+    } else if (kind === "markdown") {
+      start = pageAddress(work, file);
     } else if (kind === "book") {
       const found = await book(work, file);
       const [path = "", fragment] = (new URLSearchParams(location.search).get("at") ?? "").split("#");
@@ -102,6 +104,9 @@ server allows them nothing from elsewhere (BOOK_POLICY in neforgeso-api). -->
         link.setAttribute("target", "_blank");
         link.setAttribute("rel", "noopener noreferrer");
         if (!link.hasAttribute("title")) link.setAttribute("title", to);
+      } else if (!opened && !to.startsWith("#")) {
+        // A text on its own: there is nothing here that another file's name could lead to.
+        link.removeAttribute("href");
       }
     }
     scale();

@@ -34,6 +34,7 @@
         {/if}
         <span><bdi>{file.path}</bdi> <span class="quiet">{size(file.size)}</span></span>
         {#if file.reading === "book"}<a class="quiet" href={fileAddress(id, number)} download>Save the book</a>{/if}
+        {#if file.reading === "markdown"}<a class="quiet" href={fileAddress(id, number)} download={file.path}>Save the text</a>{/if}
       </li>
     {/each}
   </ul>
