@@ -7,8 +7,8 @@ nav_order: 2
 
 **Draft 0.9, 2026-12-28.** A proposal, to be discussed. A first program speaks the part that needs no network, and everything in it may change. Decided are
 pledges for whole shelves, silent nodes, and, from the first version on, Tor, direct ways through routers and private networks. Three independent reviews attacked earlier drafts, the last one the program as well, and a small simulation played section 6 with a hundred nodes; what they found is worked in
-here. What is not settled is marked **OPEN**. The principles come from the
-[whitepaper](https://github.com/neforgeso/whitepaper), sections 3 and 4.
+here. What is not settled is marked **OPEN**. The principles are in
+[the design](design.md), section 1; why there is such a library at all is in the [whitepaper](https://github.com/neforgeso/whitepaper).
 
 The key words MUST, MUST NOT, SHOULD and MAY are to be interpreted as described in BCP 14 (RFC 2119, RFC 8174) when, and only
 when, they appear in all capitals.

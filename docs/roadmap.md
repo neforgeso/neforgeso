@@ -32,7 +32,7 @@ There are no dates. Each step begins only when the one before it has shown what 
 | **Log** | seven witnesses, five signatures needed |
 | **Delivery** | HTTPS, peer-to-peer, through a gateway, directly through routers, in a private network, Tor, and a stick |
 
-It needs little space. At 0.7 MB per text and 79 MB per scan (one measured book each) all copies together take about 44 GB, less
+It needs little space. At 0.43 MB per text (the mean of sixty books) and 79 MB per scan (one measured book) all copies together take about 43 GB, less
 than 5 GB per node. The pilot does not test size, but whether the network looks after itself.
 
 It has passed when all of this has been shown:

@@ -74,7 +74,8 @@ one. **OPEN:** who the witnesses are, and how they are replaced.
 
 A scan shows how a book looked; the text is what most people want to read, search and have read aloud. Text is also far
 smaller. The page images of one scanned edition of Goethe's *Faust* take 78.7 MB;[^faust-scan] another edition as an EPUB
-takes 0.19 MB.[^faust-epub] At about 0.7 MB per book, a million books of text would fit on a disk of one terabyte. Picture
+takes 0.19 MB.[^faust-epub] Sixty books taken at random from Project Gutenberg have
+0.43 MB on average,[^sample] so a million such books of text would fit on a disk of one terabyte. Picture
 books, maps and sheet music save much less.
 
 Three formats are enough for the written word:
@@ -318,7 +319,7 @@ neforgeso uses kernoid, the common foundation of the falkOSS projects,[^kernoid]
 - OPEN: personal data in works and requests for erasure (GDPR) in a network without a command to delete.
 - OPEN: what official operators sign, and what follows if they break it.
 - OPEN: number and size of the works in the public domain or under a free licence.
-- OPEN: "a million books on one terabyte" rests on one book of 0.7 MB (Moby Dick as EPUB) – measure a larger sample.
+- OPEN: "a million books on one terabyte" rests on sixty books from one source; books from publishers have not been measured.
 - OPEN: formats and order of other media; that they are to follow is decided.
 - OPEN: whether Arti can offer onion services safely enough; its own guide still warned of serious problems when checked.
 
@@ -326,6 +327,7 @@ neforgeso uses kernoid, the common foundation of the falkOSS projects,[^kernoid]
 
 [^faust-scan]: Internet Archive, scan with 234 pages, page images (JP2), size checked 2026-12-27: <https://archive.org/details/gri_33125008693323>
 [^faust-epub]: Project Gutenberg, EPUB, size checked 2026-12-27: <https://www.gutenberg.org/ebooks/2229>
+[^sample]: 60 books in EPUB in twelve languages, measured 2026-12-28: mean 0.43 MB (95 % interval of the sample 0.31 to 0.58), median 0.26, largest 3.26. The same books as in [the profile](epub.md#where-the-rules-come-from).
 [^epub]: W3C, "EPUB 3.3", Recommendation of 13 January 2026, checked 2026-12-28: <https://www.w3.org/TR/epub-33/>
 [^witness]: C2SP, "Transparency Log Cosignatures", checked 2026-12-28: <https://c2sp.org/tlog-cosignature>
 [^nat]: D. Trautwein, C. Ihle, M. Schubotz, B. Gipp, "Challenging Tribal Knowledge – Large Scale Measurement Campaign on Decentralized NAT Traversal", 2025 (70 % ± 7.1 %, given a working relay and a known public address), checked 2026-12-28: <https://arxiv.org/abs/2510.27500>
