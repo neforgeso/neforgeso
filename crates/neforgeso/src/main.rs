@@ -242,6 +242,11 @@ fn run(nefo: Nefo) -> Result<bool> {
             }
             if catalogues.is_empty() {
                 println!("There is no catalogue here.");
+                // A copy without one did not get far; a library may be new.
+                if folder.is_some() {
+                    fine = false;
+                    println!("If this was to be a copy, writing it did not get to its end: `nefo copy` finishes it.");
+                }
             }
             Ok(fine)
         }

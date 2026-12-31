@@ -264,3 +264,33 @@ fn only_one_at_a_time_and_never_onto_itself() {
     assert!(!place.0.join("not-plugged-in").exists());
     assert!(library.follow(&place.dir("empty"), None).is_err());
 }
+
+/// A stick with FAT that is pulled out while a folder is made can hold its name as that of an empty file. This was seen on
+/// images of such sticks.
+#[test]
+fn a_copy_is_finished_where_a_folder_was_only_begun() {
+    let place = Place::new();
+    let (keeper, _) = place.kept("home", &["Faust"]);
+    let list = keeper.list().unwrap().0[0].list;
+    let stick = place.dir("stick");
+    keeper.copy(&stick).unwrap();
+    let root = stick.join("neforgeso/v0");
+    let bucket = |kind: &str| {
+        let buckets = fs::read_dir(root.join(kind).join("sha256")).unwrap();
+        buckets.map(|one| one.unwrap().path()).next().unwrap()
+    };
+    for folder in [bucket("bytes"), bucket("signed"), root.join("lists").join(list.hex()), root.join("signed")] {
+        fs::remove_dir_all(&folder).unwrap();
+        fs::write(&folder, "").unwrap();
+        only(keeper.copy(&stick).unwrap());
+        let (checked, _) = keeper.check(Some(&stick)).unwrap();
+        assert!(checked[0].wrong.is_none() && checked[0].works.lacking.is_empty(), "{folder:?}: {checked:?}");
+        assert_eq!(checked[0].works.whole, 1);
+    }
+    // What holds something is somebody's file and stays.
+    let theirs = bucket("bytes");
+    fs::remove_dir_all(&theirs).unwrap();
+    fs::write(&theirs, "mine").unwrap();
+    let _ = keeper.copy(&stick);
+    assert_eq!(fs::read(&theirs).unwrap(), b"mine");
+}

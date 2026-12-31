@@ -71,6 +71,7 @@ impl Folder {
         }
         let root = place.join("neforgeso").join("v0");
         no_links(&root)?;
+        no_stubs(&root)?;
         let lists = root.join("lists");
         fs::create_dir_all(&lists).map_err(|e| StoreError::Io(lists, e))?;
         Self::at(root)
@@ -283,7 +284,9 @@ impl Source for Folder {
 fn no_links(root: &Path) -> Result<()> {
     let check = |path: PathBuf| match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_symlink() => Err(StoreError::Link(path)),
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(StoreError::Io(path, e)),
+        Err(e) if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+            Err(StoreError::Io(path, e))
+        }
         _ => Ok(()),
     };
     check(root.parent().expect("`neforgeso`").to_owned())?;
@@ -294,6 +297,29 @@ fn no_links(root: &Path) -> Result<()> {
         if folder.is_dir() {
             for entry in fs::read_dir(&folder).map_err(|e| StoreError::Io(folder.clone(), e))? {
                 check(entry.map_err(|e| StoreError::Io(folder.clone(), e))?.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Removes empty files where a folder belongs. A stick with FAT that is pulled out while a folder is made may hold its name
+/// without the mark that it is one; nothing could be written there again. Only for whoever writes to the library.
+fn no_stubs(root: &Path) -> Result<()> {
+    let stub = |path: &Path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0);
+    let remove = |path: PathBuf| fs::remove_file(&path).map_err(|e| StoreError::Io(path, e));
+    for (name, digits) in [("lists", 64), ("bytes", 0), ("signed", 0), ("bytes/sha256", 2), ("signed/sha256", 2)] {
+        let folder = root.join(name);
+        if stub(&folder) {
+            remove(folder)?;
+        } else if digits > 0 && folder.is_dir() {
+            for entry in fs::read_dir(&folder).map_err(|e| StoreError::Io(folder.clone(), e))? {
+                let entry = entry.map_err(|e| StoreError::Io(folder.clone(), e))?;
+                let name = entry.file_name();
+                let ours = name.len() == digits && name.to_string_lossy().bytes().all(|c| c.is_ascii_hexdigit());
+                if ours && stub(&entry.path()) {
+                    remove(entry.path())?;
+                }
             }
         }
     }
