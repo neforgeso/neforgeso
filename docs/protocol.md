@@ -959,6 +959,13 @@ exception is what security rests on: cryptographic primitives, TLS and Tor stay 
 
 ## 14. Open points
 
+- **OPEN:** places where this text lets two programs act differently, so that their readers could part. Found by a second program written from the text alone; there are proposals, but no decision yet:
+  - what a reader does when the newest state breaks a rule, and it has taken none so far or skipped some (4.3);
+  - which faults a later state can repair, and which stay in the chain for ever (4.3);
+  - what holds during a contradiction for entries the reader had already taken from one branch (4.4);
+  - `resumes`: what follows if it names not all branches a reader knows, and whether an entry with a wrong `changed` is a reason to refuse (4.4). The first program does not follow such states yet;
+  - whether an old copy of a list, seen again after 90 days, makes a change of key final (4.5, rule 2);
+  - which unknown or missing values make a reader refuse a state (2, 4.6).
 - **OPEN:** whether it helps or harms an operator before the law that nobody picks the single works on a shelf. Needs legal advice.
 - Somebody in danger suggests a work through a person of trust in a safe place, who becomes the sponsor. The protocol has no channel of its own for this, and promises no protection.
 - **OPEN:** the form of `removed` in a catalogue entry (4.6).
