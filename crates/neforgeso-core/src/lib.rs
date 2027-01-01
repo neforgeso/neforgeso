@@ -11,6 +11,7 @@ pub mod work;
 
 use kernoid_core::Sha256Hash;
 use kernoid_crypt::Domain;
+use serde::{Deserialize, Deserializer};
 
 /// What every signature and every key derived from a seed is bound to. Changing it voids them all.
 pub const DOMAIN: Domain = Domain { label: "neforgeso/crypt", scheme: "neforgeso" };
@@ -22,6 +23,11 @@ pub const VERSION: u64 = 0;
 pub const SIGNED_MOST: usize = 64 << 10;
 /// The largest part or index of a list that is read (protocol, 11).
 pub const PART_MOST: usize = 16 << 20;
+
+/// A member that may be missing. If it is there, it has to be of its type: `null` is not the same as missing.
+pub(crate) fn there<'de, D: Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(from).map(Some)
+}
 
 /// Where objects come from. What it gives is checked here, never believed.
 pub trait Source {

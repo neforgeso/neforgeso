@@ -5,10 +5,10 @@
 use std::{collections::BTreeMap, fmt};
 
 use kernoid_core::{Sha256Hash, canonicalize, to_canonical_vec};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{PART_MOST, Source};
+use crate::{PART_MOST, Source, there};
 
 /// The size up to which a work is of the class `text`.
 pub const TEXT_MOST: u64 = 64 << 20;
@@ -20,6 +20,10 @@ const PART_AIM: usize = 1 << 20;
 pub const ENTRY_MOST: usize = 64 << 10;
 /// More parts than this are not read (protocol, 11).
 const PARTS_MOST: u64 = 1 << 15;
+
+fn safe<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u64>, D::Error> {
+    kernoid_core::safe_u64(from).map(Some)
+}
 
 /// Whether a work is small enough to be kept in many copies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -52,15 +56,17 @@ pub struct Right {
     /// `public-domain`, `licence`, `consent` or `unknown`; one this program does not know counts as not cleared.
     pub status: String,
     /// The number of the state since which it has been cleared without a break.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "safe", skip_serializing_if = "Option::is_none")]
     pub since: Option<u64>,
     #[serde(flatten)]
     pub more: Map<String, Value>,
 }
 
 impl Right {
+    /// A right for a place that is none counts as not cleared: a slip of the keeper must not stop the whole catalogue.
     pub fn cleared(&self) -> bool {
-        matches!(self.status.as_str(), "public-domain" | "licence" | "consent")
+        let country = self.place.len() == 2 && self.place.bytes().all(|b| b.is_ascii_uppercase());
+        (country || self.place == "*") && matches!(self.status.as_str(), "public-domain" | "licence" | "consent")
     }
 }
 
@@ -73,15 +79,16 @@ pub struct Entry {
     pub by: Vec<String>,
     #[serde(default)]
     pub lang: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "there", skip_serializing_if = "Option::is_none")]
     pub made: Option<String>,
     pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "there", skip_serializing_if = "Option::is_none")]
     pub stage: Option<String>,
     #[serde(deserialize_with = "kernoid_core::safe_u64")]
     pub size: u64,
     pub class: Class,
     /// The number of the state in which the entry was added, or its class last changed. Set by [`Catalogue::renew`].
+    #[serde(deserialize_with = "kernoid_core::safe_u64")]
     pub changed: u64,
     #[serde(default)]
     pub rights: Vec<Right>,

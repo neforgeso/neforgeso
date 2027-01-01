@@ -14,12 +14,14 @@ use kernoid_crypt::{
     signed::{Signed, device_of},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 
 use crate::{
     DOMAIN, SIGNED_MOST, VERSION,
     catalogue::{Catalogue, Class, Parts},
     follow::{AHEAD_MS, Head},
     keys::{Epoch, Keys},
+    there,
 };
 
 /// The bytes of a verifying key.
@@ -38,8 +40,8 @@ pub enum ListError {
     Other(&'static str),
     #[error("the signature of the {0} is not valid")]
     Signature(&'static str),
-    #[error("the {0} is of version {1}, which this program does not know")]
-    Version(&'static str, u64),
+    #[error("the {0} is of version {1}; only a newer program can read it")]
+    Version(&'static str, String),
 }
 
 /// The founding record. Its id is the id of the list.
@@ -53,7 +55,7 @@ pub struct Founding {
     /// The id of the key that alone can change the key.
     pub recovery: Sha256Hash,
     /// The log an official list is entered in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "there", skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
 }
 
@@ -68,18 +70,20 @@ pub struct State {
     /// The state before, or the founding record.
     pub previous: Sha256Hash,
     /// The last state before this one whose number is divisible by 100.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "there", skip_serializing_if = "Option::is_none")]
     pub earlier: Option<Sha256Hash>,
     /// The newest change of key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "there", skip_serializing_if = "Option::is_none")]
     pub keys: Option<Sha256Hash>,
+    #[serde(deserialize_with = "kernoid_core::safe_u64")]
     pub count: u64,
+    #[serde(deserialize_with = "kernoid_core::safe_u64")]
     pub parts: u64,
     pub index: Sha256Hash,
     /// The bits used for the shelves of each class.
     #[serde(default)]
     pub shelves: BTreeMap<Class, u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "there", skip_serializing_if = "Option::is_none")]
     pub resumes: Option<Vec<Sha256Hash>>,
 }
 
@@ -98,7 +102,7 @@ pub struct KeyChange {
     /// The recovery key that signs this.
     pub signer: Bytes,
     /// The current key's signature over the statement without this member; without it the change is an emergency.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "there", skip_serializing_if = "Option::is_none")]
     pub current: Option<Bytes>,
 }
 
@@ -107,7 +111,6 @@ pub trait Kind: Serialize + DeserializeOwned {
     const KIND: &'static str;
     /// What people call it, for errors.
     const WHAT: &'static str;
-    fn header(&self) -> (&str, u64);
 }
 
 macro_rules! kind {
@@ -115,9 +118,6 @@ macro_rules! kind {
         impl Kind for $name {
             const KIND: &'static str = $kind;
             const WHAT: &'static str = $what;
-            fn header(&self) -> (&str, u64) {
-                (&self.kind, self.v)
-            }
         }
     };
 }
@@ -138,11 +138,14 @@ pub fn read<T: Kind>(json: &[u8], id: &Sha256Hash) -> Result<(Signed, T), ListEr
     if signed.event().kind != T::KIND {
         return Err(unreadable(format!("it is a {:?}", signed.event().kind)));
     }
-    let payload: T = signed.event().payload().map_err(|e| unreadable(e.to_string()))?;
-    match payload.header() {
-        (_, VERSION) => Ok((signed, payload)),
-        (_, version) => Err(ListError::Version(T::WHAT, version)),
+    // Before anything else: what a newer version means by the other members is not known.
+    let all: Value = signed.event().payload().map_err(|e| unreadable(e.to_string()))?;
+    match all.get("v") {
+        Some(version) if *version != VERSION => return Err(ListError::Version(T::WHAT, version.to_string())),
+        _ => {}
     }
+    let payload = signed.event().payload().map_err(|e| unreadable(e.to_string()))?;
+    Ok((signed, payload))
 }
 
 /// Whether `key` signed the object of the kind `T`.

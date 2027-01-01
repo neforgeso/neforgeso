@@ -555,6 +555,84 @@ fn entries_and_parts_have_a_form() {
     assert!(matches!(w.follow(Some(&one), &spaced), Err(Refused::Content(2, ContentError::Unreadable(..)))));
 }
 
+/// What a rule calculates with has to be right; what only describes is kept as it is.
+#[test]
+fn unknown_and_wrong_values() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let plain = serde_json::to_value(&one.entries.entries[&entry("a").work]).unwrap();
+    let mut tried = |change: &dyn Fn(&mut Value)| {
+        let mut entry = plain.clone();
+        change(&mut entry);
+        let part = kernoid_core::to_canonical_vec(&[entry]).unwrap();
+        let index = kernoid_core::to_canonical_vec(&[Sha256Hash::of(&part)]).unwrap();
+        let hash = Sha256Hash::of(&index);
+        w.all.0.insert(Sha256Hash::of(&part), part);
+        w.all.0.insert(hash, index);
+        let id = w.forge(1, &one, &one.entries, |s| s.index = hash);
+        w.follow(Some(&one), &id).map(|followed| match followed.outcome {
+            Outcome::Taken { head, .. } => head.entries.entries.into_values().next().unwrap(),
+            other => panic!("{other:?}"),
+        })
+    };
+    for name in ["work", "title", "kind", "size", "class", "changed"] {
+        assert!(tried(&|e| drop(e.as_object_mut().unwrap().remove(name))).is_err(), "{name}");
+    }
+    for (name, wrong) in [
+        ("by", json!("x")),
+        ("lang", json!(null)),
+        ("rights", json!({})),
+        ("made", json!(1808)),
+        ("made", json!(null)),
+        ("stage", json!(null)),
+        ("class", json!("huge")),
+        ("changed", json!("2")),
+        ("changed", json!(-1)),
+        ("size", json!("1000")),
+    ] {
+        assert!(tried(&|e| e[name] = wrong.clone()).is_err(), "{name} {wrong}");
+    }
+    for (name, wrong) in [("since", json!(null)), ("since", json!("1")), ("status", json!(1)), ("in", json!(null))] {
+        assert!(tried(&|e| e["rights"][0][name] = wrong.clone()).is_err(), "{name} {wrong}");
+    }
+    for name in ["by", "lang", "rights"] {
+        assert!(tried(&|e| drop(e.as_object_mut().unwrap().remove(name))).is_ok(), "{name}");
+    }
+    for (name, odd) in [
+        ("kind", json!("film")),
+        ("stage", json!("half")),
+        ("made", json!("long ago")),
+        ("of", json!(1)),
+        ("sponsor", json!(null)),
+        ("removed", json!({"on": "2027-01-01"})),
+    ] {
+        let kept = serde_json::to_value(tried(&|e| e[name] = odd.clone()).unwrap()).unwrap();
+        assert_eq!(kept[name], odd);
+    }
+    assert!(tried(&|_| ()).unwrap().rights[0].cleared());
+    for (name, odd) in [("in", "pt"), ("in", "PRT"), ("in", ""), ("status", "maybe")] {
+        let kept = tried(&|e| e["rights"][0][name] = odd.into()).unwrap();
+        assert!(!kept.rights[0].cleared(), "{odd}");
+        assert_eq!(serde_json::to_value(&kept).unwrap()["rights"][0][name], odd);
+    }
+}
+
+/// Another version is no fault of the keeper, whatever else it changes.
+#[test]
+fn a_newer_version_asks_for_a_newer_program() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    for version in [json!(1), json!("1.0")] {
+        let mut state = serde_json::to_value(&one.state).unwrap();
+        state["v"] = version.clone();
+        state["number"] = json!("two");
+        let keys = keys(1);
+        let time = Clock::new(device_of(keys.verifying())).now(NOW);
+        let id = w.all.keep(&Signed::sign(Event::new(time, 1, None, &state).unwrap(), &keys).unwrap());
+        assert_eq!(w.follow(Some(&one), &id), Err(ListError::Version("state", version.to_string()).into()));
+    }
+}
+
 const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors.json");
 
 fn said(result: &Result<Followed, Refused>) -> &'static str {

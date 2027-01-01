@@ -62,6 +62,9 @@ No message puts a work on somebody else's node, none deletes anything there, and
   the fault. A time that lies before that of the state before is no reason to refuse. Apart from that, order comes from numbers, not from times. The members `seq` and `prev` of an event are not checked.
 - **Unknown members** of a signed object MUST be kept as they are, because the signature covers them, and MUST NOT change what a
   reader does.
+- **Wrong values.** What a rule calculates with has to be right, or the state is refused; what only describes is kept and shown as it is. Section 4.6 says which is which for entries. A member of the wrong type is a wrong value, and so is `null` where a member could simply be missing. Every number is a whole
+  one from 0 to 2^53 − 1.
+- **`v`** is 0 in everything this document describes. Another value is no fault of the keeper: the reader stays where it is and says that it takes a newer program. What the members that are calculated with may be changes only with a new `v`.
 
 A catalogue entry takes about 400 bytes, a hybrid signature 4,500 as text. That is why whole lists are signed, never single entries.
 
@@ -357,6 +360,19 @@ A change of key is valid **without the log**. It is entered there as soon as pos
 | `sponsor` | the id of the operator who brought the work in, if there is one; valid only if that operator says so too (see below). Without it the entry is just as valid, for example in a catalogue kept on a single device; the work then depends on the pledges for its shelf alone |
 | `rights` | per country (ISO 3166-1, or `*`): `public-domain`, `licence` with its SPDX name in the member `licence`, `consent` – these three are cleared – or `unknown`. `since` is the number of the state since which it has been cleared without a break. Each `in` stands there once; a country's own beats `*` |
 | `removed` | the day and the reason, if the catalogue no longer recommends the work. **OPEN:** its form; until then it is kept like an unknown member |
+
+**Missing and wrong values.** Two programs that differ here would part their readers:
+
+| Member | If it is missing | If it is wrong |
+|---|---|---|
+| `work`, `title`, `kind`, `size`, `class`, `changed` | the state is refused | the state is refused. Any text may stand in `kind`; one the reader does not know is shown as it is |
+| `by`, `lang`, `rights` | the same as empty | not a list of texts, or of rights: the state is refused |
+| `made`, `stage` | – | not a text: the state is refused. Any text may stand there |
+| `of`, `sponsor`, `removed` | – | kept like an unknown member |
+| `in` of a right | the state is refused | a text that is neither `*` nor two capital letters: the right is kept and counts as not cleared |
+| `status` of a right | the state is refused | a text that is none of the four: the right is kept and counts as not cleared |
+| `since` of a right | refused if the right is cleared | the state is refused |
+| `shelves` of a state, or a class in it | 0 bits | a class other than `text` and `large`: the state is refused |
 
 - A reader MUST refuse a state in which an entry was added or its `class` changed, or a right became cleared, and `changed` or `since` does not name a state after the last one the reader took. So nobody can enter
   a new work as if it had long been there.
@@ -965,7 +981,6 @@ exception is what security rests on: cryptographic primitives, TLS and Tor stay 
   - which faults a later state can repair, and which stay in the chain for ever (4.3);
   - what holds during a contradiction for entries the reader had already taken from one branch (4.4);
   - `resumes`: what follows if it names not all branches a reader knows, and whether an entry with a wrong `changed` is a reason to refuse (4.4). The first program does not follow such states yet;
-  - which unknown or missing values make a reader refuse a state (2, 4.6).
 - **OPEN:** whether it helps or harms an operator before the law that nobody picks the single works on a shelf. Needs legal advice.
 - Somebody in danger suggests a work through a person of trust in a safe place, who becomes the sponsor. The protocol has no channel of its own for this, and promises no protection.
 - **OPEN:** the form of `removed` in a catalogue entry (4.6).
