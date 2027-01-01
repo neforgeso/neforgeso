@@ -27,6 +27,7 @@ and needs no key, so other commands work meanwhile.
 
 - **Others on the same device.** There is no login: while `nefo serve` runs, every program and every user of the device can read the library.
 - **The browser's memory.** neforgeso notes nothing about what you read. The browser does, in its history, with titles and chapters. A private window keeps none.
+- **The browser's patience.** A hostile book can still give the browser so much to draw that its tab no longer answers. Close the tab; the library and `nefo serve` are not affected.
 - **The browser itself.** That nothing runs and nothing is loaded is up to it. It has been tried with more than 100 hostile books in Chromium 153, Firefox 155 and WebKit 26.6, the engine of Safari. Safari itself is **OPEN**.
 
 ## The interface
