@@ -1223,6 +1223,25 @@ fn write_vectors() {
     let wrong = w.forge(1, &fork[0], &fork[0].entries, |s| (s.number, s.resumes) = (9, Some(ends.clone())));
     case("a resolution with a wrong number, seen from before the branches part", Some(&one), wrong, start, "taken");
 
+    case("a bad resolution, and another branch that parted before is known", Some(&one), lost, start, "contradiction");
+
+    // An end another key signed, and one where only the key beside the event was changed.
+    let foreign = w.forge(9, &two, &two.entries, |_| ());
+    let named = w.forge(1, &three, &three.entries, |s| s.resumes = Some(vec![three.id, foreign]));
+    case(
+        "a resolution names an end with a foreign key, and the state before it is taken",
+        Some(&two),
+        named,
+        start,
+        "taken",
+    );
+    let changed = w.forge(1, &two, &works(&["a", "b", "r"]), |_| ());
+    let mut object: Value = serde_json::from_slice(&w.all.0[&changed]).unwrap();
+    object["key"] = json!(keys(9).verifying().id());
+    w.all.0.insert(changed, kernoid_core::to_canonical_vec(&object).unwrap());
+    let named = w.forge(1, &three, &three.entries, |s| s.resumes = Some(vec![three.id, changed]));
+    case("nobody goes back for an end whose key was exchanged", Some(&two), named, start, "refused");
+
     let mut later = same.clone();
     let right = &mut later.entries.get_mut(&entry("a").work).unwrap().rights[0];
     (right.status, right.since) = ("unknown".into(), Some(9));
@@ -1243,6 +1262,10 @@ fn write_vectors() {
             | "a part with a number below 0, and the state before it is taken"
             | "a bad resolution, and the reader goes on to where the branches part"
             | "a resolution with a wrong number, seen from before the branches part" => case["takes"] = json!(two.id),
+            "a bad resolution, and another branch that parted before is known" => case["others"] = json!([branch.id]),
+            "a resolution names an end with a foreign key, and the state before it is taken" => {
+                case["takes"] = json!(three.id);
+            }
             "two resolutions, the other one is known and the own one goes on" => case["others"] = json!([there.id]),
             "a bad resolution, and a reader comes new" => case["takes"] = json!(two.id),
             "a branch that is not named, and nobody has its entries" => case["others"] = json!([branch.id, empty.id]),

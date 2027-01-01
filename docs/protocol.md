@@ -132,7 +132,7 @@ Whoever checks the Ed25519 half MUST use the equation without the cofactor and r
 - `seq` is a whole number from 1, and `prev` a hash or `null`. Both MUST be there in this form, and so MUST `type` and `time`; otherwise it is no event: the reader stays where it is, as with damage. The values of `seq` and `prev` are compared with nothing.
 - The examples in section 4 leave out `type`, `time`, `seq`, `prev` and the signature.
 
-Whole signed objects, and what a reader does with them in 65 cases, are in
+Whole signed objects, and what a reader does with them in 68 cases, are in
 [`vectors.json`](https://github.com/neforgeso/neforgeso/blob/main/crates/neforgeso-core/tests/vectors.json).
 
 ## 3. Works
@@ -247,7 +247,7 @@ A signed object of the kind `neforgeso_state`:
 - **Going back to a good one.** If the newest state has a fault, the reader takes the newest one before it that has none and comes after the last one it took; without such a one it stays where it is. It always says that there is a newer one with a fault. So one slip of the keeper does not shut out those who come new.
   "Before" is what `previous` leads to, also if `previous` itself is wrong.
   If the newest state is void because of a change of key (section 4.5), the newest good one is looked for from the `last` of the newest change back. And if the faulty state carries `resumes`, whether chain or content is at fault, a reader who took a state before does not go back into one of the branches it names: that would be
-  a new entry from a branch (section 4.4). Only what all of these ends lead to can be taken, also while the contradiction lasts; ends that do not count are left out. Whoever has nothing yet takes one branch, as always.
+  a new entry from a branch (section 4.4). Only what all of these ends and every other branch the reader knows lead to can be taken, also while the contradiction lasts; ends that do not count are left out. Whoever has nothing yet takes one branch, as always.
   **Nobody goes back for anything else.** When something is missing or damaged, a signature is not valid, or the key that signed is none of this list – neither its first one nor that of a change that counts –, the reader stays where it is and fetches it again; otherwise one damaged file would pass an old state off as the newest. An index or a part larger than the limits (section 11) cannot be told from damage, because nobody fetches it to the end. The same holds for a state dated ahead: otherwise a thief could put the states
   of the next months on one stick, and a change of key would become final by it (section 4.5).
 - **Repairing.** The keeper repairs a fault of the content in a later state, for example by putting a missing entry back. Every entry and every right the fault touched gets the number of the repairing state as `changed` or `since`. So those who
@@ -280,7 +280,7 @@ While it lasts:
 
 **The keeper resolves it** with a state that carries `"resumes": ["sha256:…", "sha256:…"]`. This works for every list, with or without a log.
 
-- It names the ends of all branches the keeper knows, at least two and none twice. `previous` is the one of them it goes on from. Each has to count; those other than `previous` are signed with the same key as this state, because branches of an older key are void.
+- It names the ends of all branches the keeper knows, at least two and none twice. `previous` is the one of them it goes on from. Each has to count; those other than `previous` are signed with the same key as this state, because branches of an older key are void. An end other than `previous` that a key signed which is none of this list does not count either, so `resumes` is wrong; if it is `previous` or a state behind an end, the reader stays where it is (section 4.3). Which key signed is told by `time.device`, because the id of the event covers it and not `key`: if the two differ, the object is damaged (section 2.1), and nobody goes back for it.
 - Its `number` is one higher than the highest of the ends. `earlier` follows `previous` alone, as always.
 - **Nothing gets lost by it.** It MUST contain every work that stands in any of the branches it names; otherwise it is refused. Titles, rights and the rest are the keeper's to choose. Entries nobody wants are marked `removed`.
   Without this rule, a keeper – or whoever forces them, or a thief – could branch off early and so remove a book from every catalogue.
@@ -332,6 +332,7 @@ A signed object of the kind `neforgeso_key`:
 - `after` is the change before it, or the founding record. `last` is the last state that counts with the old key; if that key signed none, the same as in the change before, or the founding record.
 - **Of the states of the old key, only `last` and those its `previous` leads to count.** All others are void, wherever they branch off, and are no contradiction. So whoever has stolen an old key cannot disturb the list with it any more.
 - The first state of the new key names `last` as `previous`.
+- If a change is beaten after all, by the rules below, the states of its key do not count any more. Whoever took one goes back as after any change of key (section 4.4).
 - A new `recovery` key is named each time.
 - **A key never comes back.** A change that names a key which spoke for this list before does not count: a state is assigned to its time by its key, and that would no longer be clear.
 

@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use kernoid_core::Sha256Hash;
+use kernoid_core::{Sha256Hash, log::DeviceId};
 use kernoid_crypt::signed::Signed;
 
 use crate::{
@@ -133,7 +133,11 @@ fn link(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Link, Refu
     if state.list != keys.list() {
         return Err(ListError::Other("state").into());
     }
-    let place = keys.place(signed.key()).ok_or(Refused::ForeignKey(state.number))?;
+    let Some(place) = keys.place(signed.key()) else {
+        // The id covers the device, not the key beside the event: another key there may be anybody's work.
+        let named = signed.key().hex().parse().is_ok_and(|device: DeviceId| device == *signed.event().device());
+        return Err(if named { Refused::ForeignKey(state.number) } else { ListError::Signature("state").into() });
+    };
     verify::<State>(&signed, &keys.epochs()[place].key)?;
     Ok(Link { signed, state, place, fault })
 }
@@ -167,12 +171,16 @@ impl<'a, S: Source> Chains<'a, S> {
 
     fn read(&mut self, tip: &Sha256Hash, known: Option<&Head>) -> Result<(), Refused> {
         // Once there are branches, all is needed down to where they part.
-        let (mut open, mut branches) = (vec![*tip], false);
-        while let Some(id) = open.pop() {
+        let (mut open, mut branches) = (vec![(*tip, false)], false);
+        while let Some((id, end)) = open.pop() {
             if id == self.keys.list() || self.links.contains_key(&id) {
                 continue;
             }
-            let link = link(self.source, self.keys, &id)?;
+            let link = match link(self.source, self.keys, &id) {
+                // Without it, the state that names it as an end does not count.
+                Err(Refused::ForeignKey(_)) if end => continue,
+                link => link?,
+            };
             let (previous, ends) = (link.state.previous, link.state.resumes.clone());
             self.links.insert(id, link);
             if let Some(known) = known.filter(|known| known.id == id && !branches) {
@@ -180,8 +188,8 @@ impl<'a, S: Source> Chains<'a, S> {
                 break;
             }
             branches |= ends.is_some();
-            open.extend(ends.into_iter().flatten());
-            open.push(previous);
+            open.extend(ends.into_iter().flatten().map(|end| (end, true)));
+            open.push((previous, false));
         }
         // What a state leads to has a lower number, or the state does not count.
         let new = self.links.iter().filter(|(id, _)| !self.counts.contains_key(id));
