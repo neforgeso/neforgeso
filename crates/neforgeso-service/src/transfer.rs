@@ -12,7 +12,7 @@ use kernoid_runtime::{
 use neforgeso_core::{
     DOMAIN, Source,
     catalogue::Entry,
-    follow::{self, Followed, Head, Outcome, Refused, follow, taken},
+    follow::{self, Followed, Head, Outcome, Refused, follow, follow_each, taken},
     keys::Keys,
     list::{Founding, KeyChange, Kind, State, read},
 };
@@ -138,11 +138,17 @@ impl Source for Both<'_> {
     }
 }
 
-/// A state and all it leads to, also through the branches of a contradiction it resolved. They were checked before.
-fn history(source: &impl Source, list: &Sha256Hash, tip: &Sha256Hash) -> Result<Vec<(Signed, State)>> {
+/// A state and all it leads to, also through the branches of a contradiction it resolved, but for what is in `known`. They
+/// were checked before.
+fn history(
+    source: &impl Source,
+    list: &Sha256Hash,
+    tip: &Sha256Hash,
+    known: &BTreeSet<Sha256Hash>,
+) -> Result<Vec<(Signed, State)>> {
     let (mut found, mut seen, mut open) = (Vec::new(), BTreeSet::new(), vec![*tip]);
     while let Some(id) = open.pop() {
-        if id != *list && seen.insert(id) {
+        if id != *list && !known.contains(&id) && seen.insert(id) {
             let (signed, state) = object::<State>(source, &id)?;
             open.extend(state.resumes.iter().flatten());
             open.push(state.previous);
@@ -188,8 +194,7 @@ pub(crate) fn keys_in(
     Ok((founding, record.name, keys))
 }
 
-/// How the state of a list in `to` and the branch that ends with `other` stand to each other, with all changes of key both
-/// folders know.
+/// How the state of a list in `to` and another branch stand to each other, with all changes of key both folders know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Relation {
     /// They contradict each other; the last state both have.
@@ -208,44 +213,66 @@ pub(crate) fn relation(
     known: &Known,
     now_ms: u64,
 ) -> Relation {
-    let look = || -> Result<Relation> {
+    relations(from, to, list, &[*other], known, now_ms)[0]
+}
+
+/// The same for the branches that end with `others`, in their order.
+pub(crate) fn relations(
+    from: &Folder,
+    to: &Folder,
+    list: &Sha256Hash,
+    others: &[Sha256Hash],
+    known: &Known,
+    now_ms: u64,
+) -> Vec<Relation> {
+    if others.is_empty() {
+        return Vec::new();
+    }
+    let look = || -> Result<Vec<Relation>> {
         let named = [to, from].into_iter().flat_map(|folder| folder.keys(list).unwrap_or_default());
         let (_, _, keys) = keys_in(&Both::new(to, from), list, named, known)?;
         let both = Both::new(to, from).knowing(&keys);
-        let Some(mine) = to.state(list)? else { return Ok(Relation::Agree) };
-        Ok(match follow(&both, &keys, Some(&taken(&both, &mine)?), &[], other, now_ms) {
+        let Some(mine) = to.state(list)? else { return Ok(vec![Relation::Agree; others.len()]) };
+        let followed = follow_each(&both, &keys, &taken(&both, &mine)?, others, now_ms);
+        Ok(Vec::from_iter(followed.into_iter().map(|followed| match followed {
             Ok(Followed { outcome: Outcome::Contradiction { shared, .. }, .. }) => Relation::Contradict(shared),
             Ok(_) => Relation::Agree,
             // A state that does not count contradicts nothing.
             Err(why) if why.in_the_chain() => Relation::Agree,
             Err(_) => Relation::Unclear,
-        })
+        })))
     };
-    look().unwrap_or(Relation::Unclear)
+    look().unwrap_or_else(|_| vec![Relation::Unclear; others.len()])
 }
 
-/// Keeps the branch that ends with `tip`, so that it can be shown, compared and handed on.
-pub(crate) fn keep_branch(
+/// Keeps the branches that end with `tips`, so that they can be shown, compared and handed on.
+pub(crate) fn keep_branches(
     from: &Folder,
     to: &Folder,
     list: &Sha256Hash,
-    tip: &Sha256Hash,
+    tips: &[Sha256Hash],
     known: &Known,
 ) -> Result<()> {
+    if tips.is_empty() {
+        return Ok(());
+    }
     let named = [to, from].into_iter().flat_map(|folder| folder.keys(list).unwrap_or_default());
     let keys = keys_in(&Both::new(to, from), list, named, known)?.2;
     let both = Both::new(to, from).knowing(&keys);
-    let branch = history(&both, list, tip)?;
     let own = led_to(to, list);
-    if let Some((_, shared)) = branch.iter().find(|(signed, _)| own.contains(&signed.id())) {
-        let _ = content(&both, to, shared);
-    }
-    forks_too(&both, to, list, &branch);
-    for (at, (signed, state)) in branch.iter().enumerate() {
-        to.put_signed(signed)?;
-        // Entries that nobody has any more are missed when they are needed.
-        if at == 0 || state.resumes.is_some() {
-            let _ = entries_too(&both, to, list, state);
+    for tip in tips {
+        // What the target's own state leads to is there already.
+        let branch = history(&both, list, tip, &own)?;
+        for (_, state) in branch.iter().filter(|(_, state)| own.contains(&state.previous)) {
+            let _ = content(&both, to, &object::<State>(&both, &state.previous)?.1);
+        }
+        forks_too(&both, to, list, &branch);
+        for (at, (signed, state)) in branch.iter().enumerate() {
+            to.put_signed(signed)?;
+            // Entries that nobody has any more are missed when they are needed.
+            if at == 0 || state.resumes.is_some() {
+                let _ = entries_too(&both, to, list, state);
+            }
         }
     }
     Ok(())
@@ -253,7 +280,7 @@ pub(crate) fn keep_branch(
 
 /// The ids of all states this folder has of a list, from its newest one on; none if they cannot be read.
 pub(crate) fn led_to(folder: &Folder, list: &Sha256Hash) -> BTreeSet<Sha256Hash> {
-    let states = folder.state(list).ok().flatten().and_then(|tip| history(folder, list, &tip).ok());
+    let states = folder.state(list).ok().flatten().and_then(|tip| history(folder, list, &tip, &BTreeSet::new()).ok());
     states.into_iter().flatten().map(|(signed, _)| signed.id()).collect()
 }
 
@@ -262,7 +289,9 @@ pub(crate) fn led_to(folder: &Folder, list: &Sha256Hash) -> BTreeSet<Sha256Hash>
 pub(crate) fn keep_changes(source: &impl Source, to: &Folder, keys: &Keys) -> Result<()> {
     let list = keys.list();
     for last in keys.epochs().iter().filter_map(|epoch| epoch.last).filter(|last| *last != list) {
-        for (signed, _) in history(source, &list, &last).context("the states before the change of key")? {
+        for (signed, _) in
+            history(source, &list, &last, &BTreeSet::new()).context("the states before the change of key")?
+        {
             to.put_signed(&signed)?;
         }
     }
@@ -464,7 +493,7 @@ pub(crate) fn transfer(
     let works = bring_all(from, to, head.as_ref())?;
     if let Some(head) = &head {
         entries_too(&both, to, list, &head.state)?;
-        let states = history(&both, list, &head.id)?;
+        let states = history(&both, list, &head.id, &BTreeSet::new())?;
         forks_too(&both, to, list, &states);
         for (signed, state) in &states {
             to.put_signed(signed)?;

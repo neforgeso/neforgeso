@@ -43,7 +43,9 @@ pub use neforgeso_store::Condition;
 pub use secrets::Secrets;
 pub use shelf::{EXIT, Shelf, Unreadable};
 pub use transfer::{Became, Report, Work, Works};
-use transfer::{Relation, Target, condition, keep_branch, keep_changes, keys_in, led_to, relation, transfer};
+use transfer::{
+    Relation, Target, condition, keep_branches, keep_changes, keys_in, led_to, relation, relations, transfer,
+};
 
 /// The largest of the device's own files that is read.
 const MAX_LOCAL: u64 = 64 << 20;
@@ -252,11 +254,11 @@ impl Library {
     fn contradictions(&self, list: &Sha256Hash, copy: &Folder) -> Result<Vec<Contradiction>> {
         let mut all: Vec<Contradiction> = self.local("contradictions.json")?.unwrap_or_default();
         let known = self.known(list)?;
+        all.retain(|one| one.list == *list);
+        let ends: Vec<Sha256Hash> = all.iter().map(|one| one.other).collect();
+        let found = relations(copy, &self.folder, list, &ends, &known, now_ms());
         // What cannot be told stays a contradiction.
-        let settled =
-            |other: &Sha256Hash| relation(copy, &self.folder, list, other, &known, now_ms()) == Relation::Agree;
-        all.retain(|one| one.list == *list && !settled(&one.other));
-        Ok(all)
+        Ok(all.into_iter().zip(found).filter(|(_, found)| *found != Relation::Agree).map(|(one, _)| one).collect())
     }
 
     /// The works of the own state that a branch it contradicts does not have.
@@ -280,13 +282,18 @@ impl Library {
     fn hear_of_branches(&self, copy: &Folder, list: &Sha256Hash) -> Result<()> {
         let known = self.known(list)?;
         let own = led_to(&self.folder, list);
-        for other in BTreeSet::from_iter(copy.branches(list)).into_iter().filter(|other| !own.contains(other)) {
-            if let Relation::Contradict(shared) = relation(copy, &self.folder, list, &other, &known, now_ms()) {
-                keep_branch(copy, &self.folder, list, &other, &known)?;
-                self.remember(Contradiction { list: *list, other, shared })?;
-            }
-        }
-        Ok(())
+        let named = BTreeSet::from_iter(copy.branches(list));
+        let named: Vec<Sha256Hash> = named.into_iter().filter(|other| !own.contains(other)).collect();
+        let found = relations(copy, &self.folder, list, &named, &known, now_ms());
+        let found: Vec<Contradiction> = (named.into_iter().zip(found))
+            .filter_map(|(other, found)| match found {
+                Relation::Contradict(shared) => Some(Contradiction { list: *list, other, shared }),
+                _ => None,
+            })
+            .collect();
+        let ends: Vec<Sha256Hash> = found.iter().map(|one| one.other).collect();
+        keep_branches(copy, &self.folder, list, &ends, &known)?;
+        self.remember(found)
     }
 
     /// Names in a copy all branches known here or there that contradict its state, and brings them there. So whoever keeps
@@ -298,23 +305,21 @@ impl Library {
         let ends: BTreeSet<Sha256Hash> =
             self.folder.state(list)?.into_iter().chain(ours).chain(copy.branches(list)).collect();
         let there = led_to(copy, list);
-        let mut named = Vec::new();
-        for end in ends.into_iter().filter(|end| !there.contains(end)) {
-            if matches!(relation(&self.folder, copy, list, &end, &known, now_ms()), Relation::Contradict(_)) {
-                keep_branch(&self.folder, copy, list, &end, &known)?;
-                named.push(end);
-            }
-        }
+        let named = ends.into_iter().filter(|end| !there.contains(end)).collect();
+        let named = parted(&self.folder, copy, list, named, &known);
+        keep_branches(&self.folder, copy, list, &named, &known)?;
         Ok(copy.set_branches(list, &named)?)
     }
 
-    fn remember(&self, contradiction: Contradiction) -> Result<()> {
+    fn remember(&self, found: impl IntoIterator<Item = Contradiction>) -> Result<()> {
         let mut known: Vec<Contradiction> = self.local("contradictions.json")?.unwrap_or_default();
-        if !known.contains(&contradiction) {
-            known.push(contradiction);
-            self.set_local("contradictions.json", &known)?;
+        let before = known.len();
+        for one in found {
+            if !known.contains(&one) {
+                known.push(one);
+            }
         }
-        Ok(())
+        if known.len() > before { self.set_local("contradictions.json", &known) } else { Ok(()) }
     }
 
     /// Makes a catalogue. It is there after [`Library::commit`].
@@ -736,8 +741,8 @@ impl Library {
         let known = self.known(list)?;
         let (report, keys) = transfer(&self.folder, copy, list, Target::Copy, &[], &known, now_ms())?;
         if let (Became::Contradiction { shared, .. }, Some(other)) = (&report.became, theirs) {
-            keep_branch(copy, &self.folder, list, &other, &known)?;
-            self.remember(Contradiction { list: *list, other, shared: *shared })?;
+            keep_branches(copy, &self.folder, list, &[other], &known)?;
+            self.remember([Contradiction { list: *list, other, shared: *shared }])?;
         }
         self.hear_of_branches(copy, list)?;
         self.hand_on_branches(copy, list)?;
@@ -756,12 +761,9 @@ impl Library {
         let mut known = self.known(list)?;
         // Whoever has the catalogue takes neither of two branches the copy itself knows of. Whoever has nothing yet takes one.
         if self.folder.state(list)?.is_some() {
-            let parted = |end: &Sha256Hash| {
-                matches!(relation(&self.folder, copy, list, end, &known, now_ms()), Relation::Contradict(_))
-            };
             let there = led_to(copy, list);
-            let named = BTreeSet::from_iter(copy.branches(list));
-            others.extend(named.iter().filter(|end| !there.contains(end) && parted(end)));
+            let named = BTreeSet::from_iter(copy.branches(list)).into_iter().filter(|end| !there.contains(end));
+            others.extend(parted(&self.folder, copy, list, named.collect(), &known));
         }
         let others: Vec<Sha256Hash> = others.into_iter().collect();
         self.note_tip(list, &mut known);
@@ -778,8 +780,8 @@ impl Library {
         match report.became {
             Became::Contradiction { other, .. } => {
                 if let Relation::Contradict(shared) = relation(copy, &self.folder, list, &other, &known, now_ms()) {
-                    keep_branch(copy, &self.folder, list, &other, &known)?;
-                    self.remember(Contradiction { list: *list, other, shared })?;
+                    keep_branches(copy, &self.folder, list, &[other], &known)?;
+                    self.remember([Contradiction { list: *list, other, shared }])?;
                 }
             }
             Became::Newer(_) | Became::Same => self.settle(list, Some(&keys))?,
@@ -798,6 +800,13 @@ impl Library {
         }
         Ok(report)
     }
+}
+
+/// Those of `ends` that contradict the state of a list in `to`.
+fn parted(from: &Folder, to: &Folder, list: &Sha256Hash, ends: Vec<Sha256Hash>, known: &Known) -> Vec<Sha256Hash> {
+    let found = relations(from, to, list, &ends, known, now_ms());
+    let parted = |found: &Relation| matches!(found, Relation::Contradict(_));
+    ends.into_iter().zip(found).filter(|(_, found)| parted(found)).map(|(end, _)| end).collect()
 }
 
 /// The folder, and a change of key that is not in it yet.

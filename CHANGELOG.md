@@ -24,6 +24,7 @@ What changes from release to release, newest first. The format follows
   - `nefo copy` onto a prepared stick could leave the keeper's library waiting for a change of key that was only on that stick. Then not even `nefo key change` worked.
   - A damaged copy that is newer than the library is not set back, also if one of its older states is missing.
   - One faulty state no longer shuts out everybody who comes new: the newest good one before it is taken, and `nefo` says so. A fault in the chain of states no longer ends a list for ever.
+  - Many branches of a catalogue on one stick made every command slow, for ever and the more so the longer its history: what they share is read and checked once now.
   - `"in": "pt"` in the rights of a work counted as cleared, and `null` passed where a member may be missing.
 
 - After an independent review of the first program, before any release:

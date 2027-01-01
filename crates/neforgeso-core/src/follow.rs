@@ -151,6 +151,16 @@ impl<'a, S: Source> Chains<'a, S> {
     /// Reads `tip` and all states it leads to, by `previous` and by `resumes` – or only down to `known`, which was taken
     /// before, if no contradiction was resolved after it.
     fn load(&mut self, tip: &Sha256Hash, known: Option<&Head>) -> Result<(), Refused> {
+        let read = self.read(tip, known);
+        if read.is_err() {
+            // What was read on the way to something missing leads nowhere.
+            let Chains { links, counts, .. } = self;
+            links.retain(|id, _| counts.contains_key(id));
+        }
+        read
+    }
+
+    fn read(&mut self, tip: &Sha256Hash, known: Option<&Head>) -> Result<(), Refused> {
         // Once there are branches, all is needed down to where they part.
         let (mut open, mut branches) = (vec![*tip], false);
         while let Some(id) = open.pop() {
@@ -393,6 +403,32 @@ pub fn follow(
     tip: &Sha256Hash,
     now_ms: u64,
 ) -> Result<Followed, Refused> {
+    follow_in(&mut Chains::new(source, keys), false, mine, others, tip, now_ms)
+}
+
+/// Compares each of `tips` with the reader's own state, as [`follow`] does. What they share is read and checked once: there
+/// may be many branches of a list with a long history.
+pub fn follow_each(
+    source: &impl Source,
+    keys: &Keys,
+    mine: &Head,
+    tips: &[Sha256Hash],
+    now_ms: u64,
+) -> Vec<Result<Followed, Refused>> {
+    let mut chains = Chains::new(source, keys);
+    tips.iter().map(|tip| follow_in(&mut chains, true, Some(mine), &[], tip, now_ms)).collect()
+}
+
+/// `whole`: every chain is read down to its start, so that `chains` can be used again.
+fn follow_in<S: Source>(
+    chains: &mut Chains<S>,
+    whole: bool,
+    mine: Option<&Head>,
+    others: &[Sha256Hash],
+    tip: &Sha256Hash,
+    now_ms: u64,
+) -> Result<Followed, Refused> {
+    let (source, keys) = (chains.source, chains.keys);
     if !keys.disputed.is_empty() {
         return Err(Refused::KeysDisputed);
     }
@@ -413,9 +449,8 @@ pub fn follow(
     if old(link(source, keys, tip)?.place) && standing(source, keys, tip)? != Some(*tip) {
         return done(Outcome::Behind);
     }
-    let mut chains = Chains::new(source, keys);
     // To find where branches part, all of them are needed down to there.
-    chains.load(tip, base.as_ref().filter(|_| others.is_empty()))?;
+    chains.load(tip, base.as_ref().filter(|_| others.is_empty() && !whole))?;
     for other in others {
         chains.load(other, None)?;
     }

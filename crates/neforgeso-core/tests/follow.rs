@@ -599,6 +599,34 @@ fn a_branch_that_was_not_named() {
     }
 }
 
+/// Many branches are compared as each alone would be, also if one of them leads to something missing.
+#[test]
+fn many_branches_at_once() {
+    let mut w = World::new();
+    let mut head = w.publish(1, None, &["o"]);
+    let first = head.clone();
+    for _ in 2..=101 {
+        head = w.publish(1, Some(&head), &["o"]);
+    }
+    let mine = w.publish(1, Some(&head), &["o", "a"]);
+    let lost = w.publish(1, Some(&first), &["o", "x"]);
+    let after_lost = w.publish(1, Some(&lost), &["o", "x"]);
+    w.all.0.remove(&lost.id);
+    let bad = w.forge(1, &mine, &first.entries, |s| s.earlier = mine.state.earlier);
+    let next = w.publish(1, Some(&mine), &["o", "a", "b"]);
+    let mut tips = vec![after_lost.id, bad, first.id, next.id, mine.id];
+    for name in ["c", "d", "e"] {
+        tips.push(w.publish(1, Some(&head), &["o", name]).id);
+        tips.push(w.publish(1, Some(&first), &["o", name]).id);
+    }
+    tips.push(after_lost.id);
+    let found = neforgeso_core::follow::follow_each(&w.all, &w.keys(), &mine, &tips, NOW);
+    let alone: Vec<_> = tips.iter().map(|tip| w.follow(Some(&mine), tip)).collect();
+    assert_eq!(found, alone);
+    let said: Vec<&str> = found.iter().take(6).map(said).collect();
+    assert_eq!(said, ["refused", "refused", "behind", "taken", "same", "contradiction"]);
+}
+
 /// The first states already contradict each other, and the key was changed afterwards.
 #[test]
 fn a_contradiction_from_the_start() {
