@@ -16,7 +16,7 @@ and needs no key, so other commands work meanwhile.
 
 - **Only this device is asked.** The server listens on `127.0.0.1` alone.
 - **Other websites learn nothing.** A page open in the same browser could try to find out which books are here. Requests from other sites, and those under another name than
-  `127.0.0.1` or `localhost`, are refused.
+  `127.0.0.1` or `localhost`, are refused. Browsers say from where a request comes (`Sec-Fetch-Site`). One that does not say it, as from an old browser or another program, is answered.
 - **Books are strangers' work.** A catalogue of somebody else may hold books that break [the profile](epub.md). They are not shown, only handed out to be saved: a browser cannot be kept from
   everything they might do. Those that keep it are shown in a frame that runs no script and sends no form, and every answer tells the browser to load nothing from elsewhere. HTML that is a work of its own, or stands in a text in Markdown, is shown as its source. Links out of a book open a page of
   neforgeso that says where they lead; nobody outside is asked before you confirm it there. (Firefox connects to where a link leads as soon as the pointer is over it, and a whole chapter can be one link.)
