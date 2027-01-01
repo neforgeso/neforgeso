@@ -6,8 +6,8 @@ nav_order: 3
 # Books in EPUB
 
 Books are kept as EPUB, and in fifty years a program nobody has written yet has to be able to show them, without a server that is long gone. So
-`nefo add` takes in only books that keep a strict profile: **[EPUB 3.3](https://www.w3.org/TR/epub-33/) and the seven rules below.** It names every place that breaks one, with
-file and line, and it never changes a file. The profile is no part of [the protocol](protocol.md); a catalogue may ask for it.
+`nefo add` takes in only books that keep a strict profile of **[EPUB 3.3](https://www.w3.org/TR/epub-33/): the seven rules below.** It names every place that breaks one, with
+file and line, and it never changes a file. It does not check all else EPUB 3.3 asks for, such as which element of HTML may stand in which; [EPUBCheck](https://www.w3.org/publishing/epubcheck/) does (see the end). The profile is no part of [the protocol](protocol.md); a catalogue may ask for it.
 
 It does not protect readers by itself. A program that shows books has to check them again, as a catalogue may not have done so, and to keep scripts and the network shut as well.
 
@@ -53,5 +53,14 @@ They were made stricter on the same day, after a review had found ways around th
 On 2026-12-31 the check was tried with books made at random, and what it let pass was read with the parsers of Firefox and Servo and opened in Chromium, Firefox and
 WebKit. That closed seven more ways around the rules. A short run of it is part of the tests (`crates/neforgeso-epub/tests/fuzz`).
 
-- **OPEN:** books from publishers and other programs than Project Gutenberg's have not been tried, nor have the results been compared with [EPUBCheck](https://www.w3.org/publishing/epubcheck/).
+On 2027-01-01 the same 105 books were compared with EPUBCheck 5.3.0. The two ask different questions, and a catalogue that wants both has to ask both:
+
+| | EPUBCheck: valid | EPUBCheck: errors |
+|---|---|---|
+| keep the profile | 79 | 1, with an empty `<title>` |
+| refused by the profile | 22: scripts, obfuscated fonts, pages without XHTML, files the package does not list and others | 3 |
+
+Of 24 small books with one fault each, EPUBCheck found errors in 23; the profile refuses 4 of these. It does not notice, for example, unknown elements, a place named twice, a language that is none, a table of contents without a list, or a broken style sheet.
+
+- **OPEN:** books from publishers and other programs than Project Gutenberg's have not been tried.
 - **OPEN:** picture books whose pages are pictures or SVG instead of XHTML are refused by rule 4.
