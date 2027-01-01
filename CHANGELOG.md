@@ -8,13 +8,23 @@ What changes from release to release, newest first. The format follows
 
 ### Added
 
-- A draft of the protocol between nodes (`docs/protocol.md`), version 0.9: Tor, direct ways through routers and private networks from the start, and the findings of three reviews and a simulation worked in, and ten gaps closed that building the first program showed. New in 0.9: a change of key becomes final after 90 days, no entry gets lost when a contradiction is resolved, what a pledge covered stays covered, `states` tells of changes of key, and gateways tell nobody's address by themselves. The program below speaks the part of it that needs no network.
+- A draft of the protocol between nodes (`docs/protocol.md`), version 0.10: Tor, direct ways through routers and private networks from the start, and the findings of three reviews and a simulation worked in, and ten gaps closed that building the first program showed. New in 0.10: which bytes are signed, and seven places where two programs could have acted differently – what a reader does with a faulty state, which values refuse one, what holds during a contradiction and how it is resolved, and that an old stick does not make a change of key final. New in 0.9: a change of key becomes final after 90 days, no entry gets lost when a contradiction is resolved, what a pledge covered stays covered, `states` tells of changes of key, and gateways tell nobody's address by themselves. The program below speaks the part of it that needs no network.
 - `nefo`, a first program, without a network: a catalogue on one device (`init`, `add`, `publish`, `list`), copies in folders such as a stick (`copy`, `follow`), a check of every byte that finds damaged works (`check`), and a new key with the recovery code (`key change`; `--last` leaves out states a thief has signed). Early: later versions may not read its catalogues.
 - `nefo add` checks books in EPUB against a strict profile (`docs/epub.md`): no scripts, nothing loaded from elsewhere, clean XML. It names every place that breaks a rule and changes no file.
 - `nefo serve` opens the library in the browser: all works with a search by title, author and language, what a catalogue says about their rights and where it comes from, and reading – books chapter by chapter with their contents, texts in Markdown (up to 1 MiB) as formatted pages, other texts as they are, everything else to save (`docs/reading.md`). Only this device is answered, nothing in a book runs, and none is allowed to load anything from elsewhere. `nefo openapi` prints the interface behind it.
 - Test cases for reading states of a catalogue (`crates/neforgeso-core/tests/vectors.json`), for programs written by others, too.
 
+- `nefo publish --resolve` joins two versions of the own catalogue, as a restored backup makes them; readers take the joined state, whichever version they had. Until then, `nefo list` and the reading page mark works that only one version has as disputed, and `nefo copy` carries the other version to the stick, so that
+  the keeper learns of it.
+
 ### Fixed
+
+- After a second program was written from the protocol alone, before any release:
+  - A thief with the recovery code alone could make their change of key final by showing the same stick again after 90 days.
+  - `nefo copy` onto a prepared stick could leave the keeper's library waiting for a change of key that was only on that stick. Then not even `nefo key change` worked.
+  - A damaged copy that is newer than the library is not set back, also if one of its older states is missing.
+  - One faulty state no longer shuts out everybody who comes new: the newest good one before it is taken, and `nefo` says so. A fault in the chain of states no longer ends a list for ever.
+  - `"in": "pt"` in the rights of a work counted as cleared, and `null` passed where a member may be missing.
 
 - After an independent review of the first program, before any release:
   - A prepared stick could make `nefo copy` write over files elsewhere through links, or keep it waiting for ever at a pipe. Libraries with links are refused now.

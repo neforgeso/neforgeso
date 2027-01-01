@@ -11,7 +11,7 @@ mod shelf;
 mod transfer;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -43,7 +43,7 @@ pub use neforgeso_store::Condition;
 pub use secrets::Secrets;
 pub use shelf::{EXIT, Shelf, Unreadable};
 pub use transfer::{Became, Report, Work, Works};
-use transfer::{Target, bring_all, condition, keep_branch, keys_in, still_contradict, transfer};
+use transfer::{Relation, Target, condition, keep_branch, keep_changes, keys_in, led_to, relation, transfer};
 
 /// The largest of the device's own files that is read.
 const MAX_LOCAL: u64 = 64 << 20;
@@ -97,6 +97,8 @@ pub struct Listed {
     pub entries: Vec<Entry>,
     /// Whether two of its states, or two changes of its key, contradict each other. Then it stands still.
     pub contradiction: bool,
+    /// The works that do not stand in both of its versions. What they say is not settled yet.
+    pub disputed: BTreeSet<Sha256Hash>,
     /// Why it cannot be read.
     pub wrong: Option<String>,
 }
@@ -128,6 +130,15 @@ pub struct NewKey {
     changes: Vec<Sha256Hash>,
     /// The last state that counts with the key before.
     last: Option<Sha256Hash>,
+}
+
+/// A state that was signed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Resolved {
+    pub number: u64,
+    pub works: usize,
+    /// How many branches had no entries here, so that works of theirs may be missing.
+    pub missing: usize,
 }
 
 /// Works waiting for the next state, and the catalogue they are for.
@@ -237,12 +248,64 @@ impl Library {
         keys_in(&self.folder, list, named, &known)
     }
 
-    /// The contradictions of a list that no change of key has settled, those included that `copy` knows.
+    /// The contradictions of a list that are not settled yet, with what `copy` knows, too.
     fn contradictions(&self, list: &Sha256Hash, copy: &Folder) -> Result<Vec<Contradiction>> {
         let mut all: Vec<Contradiction> = self.local("contradictions.json")?.unwrap_or_default();
         let known = self.known(list)?;
-        all.retain(|one| one.list == *list && still_contradict(copy, &self.folder, list, &one.other, &known, now_ms()));
+        // What cannot be told stays a contradiction.
+        let settled =
+            |other: &Sha256Hash| relation(copy, &self.folder, list, other, &known, now_ms()) == Relation::Agree;
+        all.retain(|one| one.list == *list && !settled(&one.other));
         Ok(all)
+    }
+
+    /// The works of the own state that a branch it contradicts does not have.
+    fn disputed(&self, head: &Head, contradictions: &[Contradiction]) -> BTreeSet<Sha256Hash> {
+        let mut disputed = BTreeSet::new();
+        for one in contradictions {
+            if let Ok(other) = taken(&self.folder, &one.other) {
+                disputed.extend(head.entries.without(&other.entries));
+                continue;
+            }
+            // Nobody has its entries: then it is all that came after the last state both have.
+            let shared = one.shared.and_then(|id| Some((self.folder.signed(&id).ok()??, id)));
+            let shared = shared.and_then(|(json, id)| Some(list::read::<State>(&json, &id).ok()?.1.number));
+            let after = head.entries.entries.values().filter(|entry| entry.changed > shared.unwrap_or(0));
+            disputed.extend(after.map(|entry| entry.work));
+        }
+        disputed
+    }
+
+    /// Learns of branches that a copy names: each is only a hint, and counts if it contradicts the own state.
+    fn hear_of_branches(&self, copy: &Folder, list: &Sha256Hash) -> Result<()> {
+        let known = self.known(list)?;
+        let own = led_to(&self.folder, list);
+        for other in BTreeSet::from_iter(copy.branches(list)).into_iter().filter(|other| !own.contains(other)) {
+            if let Relation::Contradict(shared) = relation(copy, &self.folder, list, &other, &known, now_ms()) {
+                keep_branch(copy, &self.folder, list, &other, &known)?;
+                self.remember(Contradiction { list: *list, other, shared })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Names in a copy all branches known here or there that contradict its state, and brings them there. So whoever keeps
+    /// the catalogue learns of them, also without a network.
+    fn hand_on_branches(&self, copy: &Folder, list: &Sha256Hash) -> Result<()> {
+        let known = self.known(list)?;
+        let all: Vec<Contradiction> = self.local("contradictions.json")?.unwrap_or_default();
+        let ours = all.iter().filter(|one| one.list == *list).map(|one| one.other);
+        let ends: BTreeSet<Sha256Hash> =
+            self.folder.state(list)?.into_iter().chain(ours).chain(copy.branches(list)).collect();
+        let there = led_to(copy, list);
+        let mut named = Vec::new();
+        for end in ends.into_iter().filter(|end| !there.contains(end)) {
+            if matches!(relation(&self.folder, copy, list, &end, &known, now_ms()), Relation::Contradict(_)) {
+                keep_branch(&self.folder, copy, list, &end, &known)?;
+                named.push(end);
+            }
+        }
+        Ok(copy.set_branches(list, &named)?)
     }
 
     fn remember(&self, contradiction: Contradiction) -> Result<()> {
@@ -480,14 +543,27 @@ impl Library {
 
     /// Signs a new state with what was added since the last one. Before and after, everything is checked as a reader would.
     pub fn publish(&self) -> Result<(u64, usize)> {
+        let signed = self.sign(false)?;
+        Ok((signed.number, signed.works))
+    }
+
+    /// Joins the branches of a contradiction, such as a restored backup makes: signs a state with the works of all of them.
+    pub fn resolve(&self) -> Result<Resolved> {
+        self.sign(true)
+    }
+
+    fn sign(&self, resolve: bool) -> Result<Resolved> {
         const HEAL: &str = "the catalogue here is not in order. `nefo follow` with a good copy heals it";
         let own = self.own()?;
         let (founding, _, keys) = self.keys(&own)?;
         ensure!(keys.disputed.is_empty(), "two changes of key contradict each other; the list stands still");
+        let open = self.contradictions(&own, &self.folder)?;
         ensure!(
-            self.contradictions(&own, &self.folder)?.is_empty(),
-            "two states of the catalogue contradict each other. If somebody has the key, change it: `nefo key change`"
+            open.is_empty() || resolve,
+            "two states of the catalogue contradict each other. If somebody else has the key, change it: `nefo key change`. If \
+             both are yours, as after a restored backup, `nefo publish --resolve` joins them"
         );
+        ensure!(!resolve || !open.is_empty(), "there is no contradiction here that could be resolved");
         let head = match self.folder.state(&own).context(HEAL)? {
             Some(tip) => follow::own(&self.folder, &keys, &tip).context(HEAL)?,
             None => None,
@@ -495,7 +571,26 @@ impl Library {
         let known = self.known(&own)?;
         let tip = known.tips.get(&keys.newest().key.id());
         ensure!(tip.is_none_or(|(number, _)| head.as_ref().is_some_and(|head| head.state.number >= *number)), "{HEAL}");
+        let others: Vec<Sha256Hash> = open.iter().map(|one| one.other).collect();
         let mut entries = head.as_ref().map(|head| head.entries.clone()).unwrap_or_default();
+        let (mut branches, mut missing) = (Vec::new(), 0);
+        if let Some(head) = head.as_ref().filter(|_| resolve) {
+            let all: Vec<Sha256Hash> = [head.id].into_iter().chain(others.iter().copied()).collect();
+            branches =
+                follow::ends(&self.folder, &keys, &all).context("a branch of the contradiction cannot be read")?;
+            branches.retain(|(id, _)| *id != head.id);
+            for (id, _) in &branches {
+                match taken(&self.folder, id) {
+                    // What the own branch says of a work that stands in both is kept.
+                    Ok(other) => {
+                        for (work, entry) in other.entries.entries {
+                            entries.entries.entry(work).or_insert(entry);
+                        }
+                    }
+                    Err(_) => missing += 1,
+                }
+            }
+        }
         entries.entries.extend(self.draft()?.into_iter().map(|entry| (entry.work, entry)));
         let new_key = head.as_ref().is_some_and(|head| *head.signed.key() != keys.newest().key.id());
         let same = head.as_ref().is_some_and(|head| {
@@ -504,26 +599,27 @@ impl Library {
             renewed == head.entries
         });
         ensure!(!entries.entries.is_empty(), "there is nothing to publish yet: `nefo add` takes works in");
-        ensure!(new_key || !same, "there is nothing new to publish");
+        ensure!(new_key || resolve || !same, "there is nothing new to publish");
         let signer = self.secrets.get(&keys.newest().key.id())?;
         let signer = signer.context(
             "the catalogue's key is not on this device. If you did not change it yourself, somebody has your recovery code: \
              `nefo key change` with your own code makes a new key that beats theirs",
         )?;
-        let published = list::publish(&signer, &keys, &founding, head.as_ref(), entries, now_ms());
+        let published = list::publish(&signer, &keys, &founding, head.as_ref(), &branches, entries, now_ms());
         for bytes in published.parts.parts.iter().chain([&published.parts.index]) {
             self.folder.put_bytes(bytes)?;
         }
         self.folder.put_signed(&published.signed)?;
         let id = published.head.id;
-        let followed = follow::follow(&self.folder, &keys, head.as_ref(), &id, now_ms());
+        let followed = follow::follow(&self.folder, &keys, head.as_ref(), &others, &id, now_ms());
         let followed = followed.context("readers would refuse this state")?;
-        ensure!(matches!(followed.outcome, Outcome::Taken { .. }), "readers would not take this state");
+        ensure!(matches!(followed.outcome, Outcome::Taken { passed: None, .. }), "readers would not take this state");
         self.folder.set_keys(&own, &keys.changes())?;
         self.folder.set_state(&own, Some(&id))?;
         self.settle(&own, None)?;
         self.set_draft(own, Vec::new())?;
-        Ok((published.head.state.number, published.head.entries.entries.len()))
+        let (number, works) = (published.head.state.number, published.head.entries.entries.len());
+        Ok(Resolved { number, works, missing })
     }
 
     /// The catalogues in the library, and the works waiting to be published.
@@ -538,13 +634,16 @@ impl Library {
                 state: None,
                 entries: Vec::new(),
                 contradiction: false,
+                disputed: BTreeSet::new(),
                 wrong: None,
             };
             let mut look = || -> Result<()> {
                 let (_, name, keys) = self.keys(&list)?;
                 one.name = name;
-                one.contradiction = !keys.disputed.is_empty() || !self.contradictions(&list, &self.folder)?.is_empty();
+                let open = self.contradictions(&list, &self.folder)?;
+                one.contradiction = !keys.disputed.is_empty() || !open.is_empty();
                 if let Some(head) = self.head(&list)? {
+                    one.disputed = self.disputed(&head, &open);
                     one.state = Some((head.state.number, head.signed.event().time.wall_ms));
                     one.entries = head.entries.entries.into_values().collect();
                 }
@@ -635,41 +734,59 @@ impl Library {
     fn copy_one(&self, copy: &Folder, list: &Sha256Hash) -> Result<Report> {
         let theirs = copy.state(list).ok().flatten();
         let known = self.known(list)?;
-        let (report, keys) = transfer(&self.folder, copy, list, Target::Copy, &known, now_ms())?;
+        let (report, keys) = transfer(&self.folder, copy, list, Target::Copy, &[], &known, now_ms())?;
         if let (Became::Contradiction { shared, .. }, Some(other)) = (&report.became, theirs) {
             keep_branch(copy, &self.folder, list, &other, &known)?;
             self.remember(Contradiction { list: *list, other, shared: *shared })?;
         }
+        self.hear_of_branches(copy, list)?;
+        self.hand_on_branches(copy, list)?;
         // A copy that had the catalogue before may have known of another change of key.
         if theirs.is_some() && keys.disputed.is_empty() && matches!(report.became, Became::Newer(_) | Became::Same) {
+            // What is remembered has to be here, or nothing could be done without that copy any more.
+            keep_changes(copy, &self.folder, &keys)?;
             self.settle(list, Some(&keys))?;
         }
         Ok(report)
     }
 
     fn follow_one(&self, copy: &Folder, list: &Sha256Hash) -> Result<Report> {
-        if let Some(one) = self.contradictions(list, copy)?.first() {
-            let name = self.keys(list)?.1;
-            let became = Became::Contradiction { other: one.other, shared: one.shared };
-            let head = self.head(list)?;
-            // What was taken before stands in both branches, or will be needed to compare them: it is mended.
-            let works = bring_all(copy, &self.folder, head.as_ref())?;
-            let state = head.map(|head| (head.state.number, head.signed.event().time.wall_ms));
-            return Ok(Report { list: *list, name, state, became, taken_back: false, works, notes: Vec::new() });
-        }
+        let open = self.contradictions(list, copy)?;
+        let mut others: BTreeSet<Sha256Hash> = open.iter().map(|one| one.other).collect();
         let mut known = self.known(list)?;
+        // Whoever has the catalogue takes neither of two branches the copy itself knows of. Whoever has nothing yet takes one.
+        if self.folder.state(list)?.is_some() {
+            let parted = |end: &Sha256Hash| {
+                matches!(relation(&self.folder, copy, list, end, &known, now_ms()), Relation::Contradict(_))
+            };
+            let there = led_to(copy, list);
+            let named = BTreeSet::from_iter(copy.branches(list));
+            others.extend(named.iter().filter(|end| !there.contains(end) && parted(end)));
+        }
+        let others: Vec<Sha256Hash> = others.into_iter().collect();
         self.note_tip(list, &mut known);
         self.set_known(list, known.clone())?;
-        let (mut report, keys) = transfer(copy, &self.folder, list, Target::Own, &known, now_ms())?;
+        let (mut report, keys) = transfer(copy, &self.folder, list, Target::Own, &others, &known, now_ms())?;
+        if let Some(first) = open.first()
+            && !matches!(report.became, Became::Newer(_) | Became::Contradiction { .. })
+        {
+            if let Became::Refused(why) = report.became {
+                report.notes.push(why);
+            }
+            report.became = Became::Contradiction { other: first.other, shared: first.shared };
+        }
         match report.became {
-            Became::Contradiction { other, shared } => {
-                keep_branch(copy, &self.folder, list, &other, &known)?;
-                self.remember(Contradiction { list: *list, other, shared })?;
+            Became::Contradiction { other, .. } => {
+                if let Relation::Contradict(shared) = relation(copy, &self.folder, list, &other, &known, now_ms()) {
+                    keep_branch(copy, &self.folder, list, &other, &known)?;
+                    self.remember(Contradiction { list: *list, other, shared })?;
+                }
             }
             Became::Newer(_) | Became::Same => self.settle(list, Some(&keys))?,
             Became::Behind => self.settle(list, None)?,
             Became::Unfinished | Became::Refused(_) => {}
         }
+        self.hear_of_branches(copy, list)?;
         let own = self.local::<Sha256Hash>("own.json")? == Some(*list);
         if own && matches!(self.secrets.get(&keys.newest().key.id()), Ok(None)) {
             report.notes.push(
@@ -717,8 +834,8 @@ fn check_list(folder: &Folder, list: &Sha256Hash, known: &Known) -> Checked {
             return Err(Error::msg("no state: nothing is published yet, or a copy did not get to its end"));
         };
         // From the start, so that every state is read.
-        let followed = follow::follow(folder, &keys, None, &tip, now_ms())?;
-        let Outcome::Taken { head, .. } = followed.outcome else {
+        let followed = follow::follow(folder, &keys, None, &[], &tip, now_ms())?;
+        let Outcome::Taken { head, passed, unchecked } = followed.outcome else {
             return Err(Error::msg("a change of key made the state void"));
         };
         checked.state = Some((head.state.number, head.signed.event().time.wall_ms));
@@ -727,6 +844,10 @@ fn check_list(folder: &Folder, list: &Sha256Hash, known: &Known) -> Checked {
         for last in keys.epochs().iter().filter_map(|epoch| epoch.last).filter(|last| last != list) {
             taken(folder, &last).context("a state that a change of key names")?;
         }
+        if let Some(why) = passed {
+            return Err(Error::msg(format!("the newest state breaks a rule: {why}")));
+        }
+        ensure!(unchecked.is_empty(), "the entries of a branch are missing that was joined: {}", unchecked[0]);
         ensure!(keys.missing.is_empty(), "a change of key is missing or damaged: {}", keys.missing[0]);
         Ok(())
     };

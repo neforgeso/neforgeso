@@ -20,6 +20,9 @@ use neforgeso_core::{
 /// The largest file of a list that is read: `state` and `keys`.
 const MAX_POINTER: u64 = 1 << 20;
 
+/// How many branches of a list a folder names at most (protocol, 11).
+const MAX_BRANCHES: usize = 100;
+
 /// Why the folder could not be read or written.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -99,7 +102,10 @@ impl Folder {
             remove_begun(&self.root.join(name).join("sha256"), &["incoming-"])?;
         }
         for list in self.lists()? {
-            remove_begun(&self.root.join("lists").join(list.hex()), &["state.partial-", "keys.partial-"])?;
+            remove_begun(
+                &self.root.join("lists").join(list.hex()),
+                &["state.partial-", "keys.partial-", "branches.partial-"],
+            )?;
         }
         Ok(())
     }
@@ -145,6 +151,24 @@ impl Folder {
 
     pub fn set_keys(&self, list: &Sha256Hash, keys: &[Sha256Hash]) -> Result<()> {
         write_file(&self.list_file(list, "keys"), &to_canonical_vec(keys).expect("ids have a canonical encoding"))
+    }
+
+    /// The ends of branches that whoever wrote here knew of (protocol, 8.1). Only a hint: at most 100 are read, and one that
+    /// cannot be read is none.
+    pub fn branches(&self, list: &Sha256Hash) -> Vec<Sha256Hash> {
+        let mut ends: Vec<Sha256Hash> = read_json(&self.list_file(list, "branches")).ok().flatten().unwrap_or_default();
+        ends.truncate(MAX_BRANCHES);
+        ends
+    }
+
+    /// Names the ends of the branches that are kept here beside the newest state.
+    pub fn set_branches(&self, list: &Sha256Hash, ends: &[Sha256Hash]) -> Result<()> {
+        let path = self.list_file(list, "branches");
+        let ends = &ends[..ends.len().min(MAX_BRANCHES)];
+        if ends.is_empty() && matches!(read_up_to(&path, MAX_POINTER), Ok(None)) {
+            return Ok(());
+        }
+        write_file(&path, &to_canonical_vec(ends).expect("ids have a canonical encoding"))
     }
 
     /// Keeps a signed object under its id.

@@ -5,7 +5,7 @@ nav_order: 2
 
 # The protocol between nodes
 
-**Draft 0.9, 2026-12-28;** section 2.1 was added on 2027-01-01 and changes no rule. A proposal, to be discussed. A first program speaks the part that needs no network, and everything in it may change. Decided are
+**Draft 0.10, 2027-01-01.** A proposal, to be discussed. A first program speaks the part that needs no network, and everything in it may change. Decided are
 pledges for whole shelves, silent nodes, and, from the first version on, Tor, direct ways through routers and private networks. Three independent reviews attacked earlier drafts, the last one the program as well, and a small simulation played section 6 with a hundred nodes; what they found is worked in
 here. What is not settled is marked **OPEN**. The principles are in
 [the design](design.md), section 1; why there is such a library at all is in the [whitepaper](https://github.com/neforgeso/whitepaper).
@@ -58,7 +58,7 @@ No message puts a work on somebody else's node, none deletes anything there, and
   there is only one way to put the values together.
 - **Answers and connections** are signed directly, each with a label of its own (`neforgeso answer v0`, `neforgeso connection v0`, `neforgeso key v0`), never as
   events.
-- **Clocks.** Times are UTC. A node MUST refuse to take a state dated more than one day ahead of its own clock. That holds for the state it would stand at, not for those before it: a later state with a right date repairs
+- **Clocks.** Times are UTC. A node MUST refuse to take a state dated more than one day ahead of its own clock, and stays where it is. That holds for the state it would stand at, not for those before it: a later state with a right date repairs
   the fault. A time that lies before that of the state before is no reason to refuse. Apart from that, order comes from numbers, not from times. The members `seq` and `prev` of an event are not checked.
 - **Unknown members** of a signed object MUST be kept as they are, because the signature covers them, and MUST NOT change what a
   reader does.
@@ -132,7 +132,7 @@ Whoever checks the Ed25519 half MUST use the equation without the cofactor and r
 - `seq` is a whole number from 1, and `prev` a hash or `null`. Both MUST be there, but their values are not checked.
 - The examples in section 4 leave out `type`, `time`, `seq`, `prev` and the signature.
 
-Whole signed objects, and what a reader does with them in 27 cases, are in
+Whole signed objects, and what a reader does with them in 40 cases, are in
 [`vectors.json`](https://github.com/neforgeso/neforgeso/blob/main/crates/neforgeso-core/tests/vectors.json).
 
 ## 3. Works
@@ -241,15 +241,19 @@ A signed object of the kind `neforgeso_state`:
   compares, before it jumps.
 - `keys` is the id of the newest change of key. After a change every state MUST have it, before the first one none.
 - **Following.** A reader takes a state only if `earlier` and `previous` lead back to the last state it took. For that, it fetches the states between with `get`; each takes about 5 KB.
-- **Refusing.** Some states break a rule (section 4.6). A reader compares a new state only with the last one it **took**, not with those it skipped or refused. It stays where it is and
-  tries the next newer one.
-- **Repairing.** The keeper repairs the fault in a later state, for example by putting a missing entry back. Every entry and every right the fault touched gets the number of the repairing state as `changed` or `since`. So those who
+- **A fault of the chain** is a state that has not the form described here, a wrong `number`, `previous`, `earlier`, `keys` or `resumes`, or keys in the wrong order. Everybody sees it alike. So a state with one does not count, nor does any that leads back through it, and it makes no contradiction. The keeper signs a right one in its place, with the same number.
+  `earlier` can be checked only by whoever has the states between. Who cannot, and sees two states with the same `previous`, fetches them before it speaks of a contradiction.
+- **A fault of the content** is everything else that breaks a rule: index and parts, a `count` or `shelves` that do not fit them, entries that are gone or wrong (section 4.6). The state counts, but nobody takes it. A reader compares a new state only with the last one it **took**, not with those it skipped or refused.
+- **Going back to a good one.** If the newest state has a fault, the reader takes the newest one before it that has none and comes after the last one it took; without such a one it stays where it is. It always says that there is a newer one with a fault. So one slip of the keeper does not shut out those who come new.
+  **Nobody goes back for anything else.** When something is missing or damaged, or a signature is not valid, the reader stays where it is and fetches it again; otherwise one damaged file would pass an old state off as the newest. An index or a part larger than the limits (section 11) cannot be told from damage, because nobody fetches it to the end. The same holds for a state dated ahead: otherwise a thief could put the states
+  of the next months on one stick, and a change of key would become final by it (section 4.5).
+- **Repairing.** The keeper repairs a fault of the content in a later state, for example by putting a missing entry back. Every entry and every right the fault touched gets the number of the repairing state as `changed` or `since`. So those who
   refused the faulty state and those who took it as their first one can both go on.
 - **A fault is shown.** Whether a state breaks a rule can depend on where a reader stood. So whoever refuses a state for a broken rule keeps it, and the last one it took, each with index and parts, tells its operator and hands both on.
   Whoever gets them checks the same and treats the list as standing still until the repair, as in section 4.4.
 - **How often.** A reader takes at most one state a day of a list of holdings, and 24 a day of any other. If there are more, it takes the newest and skips the rest.
 - **How long.** Of catalogues and lists of operators every node keeps all states it took; of holdings those of the last year. Parts and indexes of old states MAY be dropped after 90 days, since a theft may be noticed late. Never dropped are those of a state that a change of key names in `last`
-  (section 4.5), that branches of a contradiction share, or that `from` names: whoever goes back to it needs its entries. They are copied along with the newest ones.
+  (section 4.5), that branches of a contradiction share, that `resumes` names, or that `from` names: whoever goes back to it, or checks what came of it, needs its entries. They are copied along with the newest ones, and so are those of the state before the newest.
 - If the entries of a state a reader has to go back to cannot be had, it stays where it is, takes nothing new, and says so.
 - Everybody who follows a list MAY hand on its states and parts. It does not matter who brings them.
 
@@ -262,20 +266,35 @@ Two different states that name the same `previous`, or two branches of which nei
 comes from a restored backup, a thief, or a keeper who shows different people different things. States that do not count (section 4.5) make none. Whoever sees one keeps both branches, and index and parts of the last state they share, and hands them
 on.
 
-- **New entries** from either branch are not taken until the contradiction is resolved.
-- **What both branches contain** stays valid. A pledge that stands in both goes on counting as long as the checks succeed (section 6). So nobody can
-  switch a node or a catalogue off by a second signature.
-- **The keeper resolves it** with a state that carries `"resumes": ["sha256:…", "sha256:…"]`, naming the ends of all known branches, with a number one
-  higher than the highest. For this state, `previous` is the one of these ends it goes on from. This works for every list, with or without a log.
-- **Nothing gets lost by it.** A state with `resumes` MUST contain every entry that stands in any of the branches it names; otherwise it is refused. Entries nobody wants are marked `removed`.
+While it lasts:
+
+- **The reader stays at the state it took.** New entries from either branch are not taken. That also holds if its own branch goes on.
+- **Entries whose work the other branch lacks are disputed.** They are shown as such, and their files are kept. Pledges made go on covering them, no new one counts them. If the entries of the other branch cannot be had, all those are disputed whose `changed` is higher than the number of the last state
+  both share.
+- **What both branches contain** – the same work – stays valid. A pledge that stands in both goes on counting as long as the checks succeed (section 6). So nobody can
+  switch a node or a catalogue off by a second signature. If the two say different things about a work, the own branch holds, but of `changed` and `since` the higher number, and a right is cleared only if both say so.
+- Whoever has nothing of the list yet takes one branch, as from any other source, and then knows of the contradiction as above.
+
+**The keeper resolves it** with a state that carries `"resumes": ["sha256:…", "sha256:…"]`. This works for every list, with or without a log.
+
+- It names the ends of all branches the keeper knows, at least two and none twice. `previous` is the one of them it goes on from. Each has to count; those other than `previous` are signed with the same key as this state, because branches of an older key are void.
+- Its `number` is one higher than the highest of the ends. `earlier` follows `previous` alone, as always.
+- **Nothing gets lost by it.** It MUST contain every work that stands in any of the branches it names; otherwise it is refused. Titles, rights and the rest are the keeper's to choose. Entries nobody wants are marked `removed`.
   Without this rule, a keeper – or whoever forces them, or a thief – could branch off early and so remove a book from every catalogue.
+- **What comes from another branch is new.** An entry that is not in `previous` MUST have the number of this state as `changed`, and a right that was not cleared there as `since`; otherwise the state is refused. Else a pledge that covers "everything up to 5" on one branch would seem to cover a book that stood in
+  state 4 of the other, and a copy would be counted that does not exist.
+- **Whoever skipped it checks the same with the later state they take:** all works of the named ends are in it, and what was not in `previous` has the number of the state with `resumes` or a higher one.
+- **Whoever stands on another branch, or knows one,** also compares the works of the state they stand at, or know as its end, with the new one. That an end leads to it is not enough: a state between could have dropped a work, and nobody would notice.
+- **Ends whose entries cannot be had** are not checked. The reader says so and takes the state. Otherwise a thief could prevent every resolution with one signed state without content.
 - A keeper whose key was stolen changes the key first (section 4.5).
 
-**Going back.** After `resumes`, a reader goes back to the last state all branches share; after a change of key, to the state named in `last`.
+**A branch the state does not name.** The keeper may not have heard of all. A reader that knows such a branch, or stands on it, takes the state if it contains every work of that branch and has a higher number than its end. Otherwise the list goes on standing still for this reader, and it hands the branch
+on (sections 5.2 and 8.1); the next state of the keeper can have what was lacking. Up to this end the branch is settled. If it goes on, that is a new contradiction.
+
+**Going back.** After `resumes`, a reader on another branch goes back to the newest state of its own that the new one leads to by `previous`; after a change of key, to the state named in `last`.
 A reader who never took that state goes back to the newest one it took that still counts. From there the following holds:
 
 - The rules of refusal compare the new state with this point only, whatever the reader had taken since.
-- Entries taken over from another branch are new entries: their `changed` is the number of the state that brings them in.
 - What a pledge covered stays covered (section 4.6), also if the state its `up_to` names is void now.
 - The software names the entries that were there before and are gone now. Their works are kept.
 
@@ -372,7 +391,7 @@ A change of key is valid **without the log**. It is entered there as soon as pos
 | `in` of a right | the state is refused | a text that is neither `*` nor two capital letters: the right is kept and counts as not cleared |
 | `status` of a right | the state is refused | a text that is none of the four: the right is kept and counts as not cleared |
 | `since` of a right | refused if the right is cleared | the state is refused |
-| `shelves` of a state, or a class in it | 0 bits | a class other than `text` and `large`: the state is refused |
+| `shelves` of a state, or a class in it | 0 bits | a class other than `text` and `large`: the state is refused, as a fault of the chain |
 
 - A reader MUST refuse a state in which an entry was added or its `class` changed, or a right became cleared, and `changed` or `since` does not name a state after the last one the reader took. So nobody can enter
   a new work as if it had long been there.
@@ -489,6 +508,7 @@ there is none, the connection ends.
   the rescue, and two states with the same number would look like nothing new.
 - What it gets, the asker checks and compares as in section 4. If the answerer is only behind, nothing happens.
 - With `wait`, the answer may take up to that many seconds if there is nothing new, at most 25. If the answer came at once and brought only what the asker already had, the other is behind: the asker sends it `wait` again only after an hour, or when it has something new itself.
+- If the answerer knows branches that contradict its newest state (section 4.4), it names their ends as `branches`, at most 100. That is only a hint: the asker fetches and checks each like any other state.
 - If not everything fits, the answer says `"more": true`, and the asker asks again with what it has now. Whoever follows more lists than fit into one request sends several.
 - An open node MAY enclose the newest state of its own holdings. That is the only thing one node tells another unasked. The other checks
   the signature and MAY ignore it.
@@ -709,6 +729,7 @@ neforgeso/
     signed/sha256/ab/<hex>   signed objects under their id
     lists/<id>/state         the newest state of a list
     lists/<id>/keys          the ids of its changes of key, in order
+    lists/<id>/branches      the ends of other branches, if there is a contradiction
     log/<origin>/…           the log
 ```
 
@@ -719,7 +740,8 @@ neforgeso/
   passed over and shown.
 - **Below `neforgeso/` there are only ordinary folders and files.** A program that writes MUST refuse links there, and opens nothing that is no ordinary file. Otherwise a prepared stick could make it write over files elsewhere.
 - `state` is written last, when everything it leads to is there, also what the changes of key in `keys` lead to. So an interrupted copy still names the old state, or none; then it is incomplete, and nothing is taken from it.
-- **A folder names one state per list.** It has no place for the second branch of a contradiction (section 4.4). A reader remembers that branch itself and notices the contradiction when it sees a folder with the other one.
+- **A folder names one newest state per list.** If whoever writes it knows branches that contradict this state (section 4.4), `branches` holds their ends, an array of at most 100 ids like `keys`, and the folder has their states with the index and the parts of each end. Those already named there stay, as long as they
+  contradict the state. So a keeper without a network learns of a branch that only a reader with two sticks has seen. It is only a hint: each end is checked like any other state, and one that leads to nothing is passed over.
 
 The folder is complete in itself: founding records with their keys are in `signed`, so a reader can check, search and read without any network. A node can start
 from it. Whoever puts it on an ordinary web server has a mirror.
@@ -906,6 +928,7 @@ First values, to be tried in the pilot. Those marked * are the same for everybod
 | bytes sent a day | set by the operator; half of it kept for known operators |
 | works in `missing` of a pledge | 1,000 |
 | `doubts` | 100 |
+| ends in `branches` | 100 |
 | `wait` | 25 seconds |
 | connection without a request | closed after 60 seconds; not the one to a gateway |
 | time to `hello` | 10 seconds |
@@ -941,7 +964,7 @@ A flood still makes a node slow. Then the asker goes to another holder, chosen a
 | a keeper who shows different people different lists | the chain of states, log and witnesses | three dishonest witnesses are enough for a while, until states are compared |
 | stolen key, or a stolen recovery key | a planned change with both keys beats all others; readers go back to the last valid state | whoever steals both can take the list over or bring it to a standstill; then a new one begins |
 | an old pair of keys, found years later | a change is final once the list went on for 90 days with it | readers without a log who come new; so old keys have to be destroyed |
-| a keeper who removes a book by a second branch or a very early `last` | every entry of all branches has to be there; what was covered stays covered; entries that are gone are shown | with both keys, entries can be left out; the works stay |
+| a keeper who removes a book by a second branch or a very early `last` | every work of all branches has to be there, as long as somebody has their entries; what was covered stays covered; entries that are gone are shown | with both keys, entries can be left out; the works stay |
 | a keeper who raises `changed` all the time | once covered, always covered | whoever comes new has to ask the holders |
 | lost log, or one that refuses entries | pledges and repairs do not need it; `from` | official lists stand still until then |
 | nodes cut off for a short time | 14 days before others copy | a shelf with few copies is copied at once |
@@ -976,11 +999,6 @@ exception is what security rests on: cryptographic primitives, TLS and Tor stay 
 
 ## 14. Open points
 
-- **OPEN:** places where this text lets two programs act differently, so that their readers could part. Found by a second program written from the text alone; there are proposals, but no decision yet:
-  - what a reader does when the newest state breaks a rule, and it has taken none so far or skipped some (4.3);
-  - which faults a later state can repair, and which stay in the chain for ever (4.3);
-  - what holds during a contradiction for entries the reader had already taken from one branch (4.4);
-  - `resumes`: what follows if it names not all branches a reader knows, and whether an entry with a wrong `changed` is a reason to refuse (4.4). The first program does not follow such states yet;
 - **OPEN:** whether it helps or harms an operator before the law that nobody picks the single works on a shelf. Needs legal advice.
 - Somebody in danger suggests a work through a person of trust in a safe place, who becomes the sponsor. The protocol has no channel of its own for this, and promises no protection.
 - **OPEN:** the form of `removed` in a catalogue entry (4.6).

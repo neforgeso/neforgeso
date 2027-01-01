@@ -103,8 +103,19 @@ impl World {
     }
 
     fn publish(&mut self, seed: u8, head: Option<&Head>, names: &[&str]) -> Head {
-        let published = publish(&keys(seed), &self.keys(), &self.founding, head, works(names), NOW);
+        let published = publish(&keys(seed), &self.keys(), &self.founding, head, &[], works(names), NOW);
         self.keep(published)
+    }
+
+    /// A state that resolves a contradiction, going on from `head`.
+    fn join(&mut self, head: &Head, others: &[&Head], names: &[&str]) -> Head {
+        let others: Vec<_> = others.iter().map(|other| (other.id, other.state.number)).collect();
+        let published = publish(&keys(1), &self.keys(), &self.founding, Some(head), &others, works(names), NOW);
+        self.keep(published)
+    }
+
+    fn follow_knowing(&self, mine: &Head, others: &[Sha256Hash], tip: &Head) -> Outcome {
+        follow(&self.all, &self.keys(), Some(mine), others, &tip.id, NOW).unwrap().outcome
     }
 
     /// A state as nobody should sign it, with `change` applied.
@@ -172,7 +183,7 @@ impl World {
     }
 
     fn follow(&self, mine: Option<&Head>, tip: &Sha256Hash) -> Result<Followed, Refused> {
-        follow(&self.all, &self.keys(), mine, tip, NOW)
+        follow(&self.all, &self.keys(), mine, &[], tip, NOW)
     }
 
     fn take(&self, mine: Option<&Head>, tip: &Sha256Hash) -> Head {
@@ -212,7 +223,7 @@ fn earlier_names_the_last_hundredth() {
     assert_eq!(heads[200].state.earlier, Some(heads[199].id));
     assert_eq!(w.take(Some(&heads[150]), &heads[201].id), heads[201]);
     let wrong = w.forge(1, &heads[201], &heads[201].entries.clone(), |s| s.earlier = Some(heads[99].id));
-    assert_eq!(w.follow(None, &wrong), Err(Refused::Earlier(203)));
+    assert!(w.follow(Some(&heads[201]), &wrong) == Err(Refused::Earlier(203)));
 }
 
 #[test]
@@ -231,8 +242,10 @@ fn wrong_states_are_refused() {
     assert!(matches!(w.follow(Some(&one), &miscounted), Err(Refused::Content(2, ContentError::Form(_)))));
     let shelves = w.forge(1, &one, &good, |s| s.shelves = BTreeMap::from([(Class::Text, 1)]));
     assert_eq!(w.follow(Some(&one), &shelves), Err(Refused::Content(2, ContentError::Shelves(Class::Text))));
-    let resumes = w.forge(1, &one, &good, |s| s.resumes = Some(vec![]));
-    assert_eq!(w.follow(Some(&one), &resumes), Err(Refused::Resumes(2)));
+    for ends in [vec![], vec![one.id], vec![one.id, one.id], vec![one.id, w.founding.id()]] {
+        let resumes = w.forge(1, &one, &good, |s| s.resumes = Some(ends));
+        assert_eq!(w.follow(Some(&one), &resumes), Err(Refused::Resumes(2)));
+    }
 
     let late = State { number: 2, previous: one.id, ..one.state.clone() };
     let late = w.sign(1, &late, NOW + 25 * 3_600_000);
@@ -241,7 +254,10 @@ fn wrong_states_are_refused() {
     // The signature of another object under this id.
     let mut swapped = w.all.clone();
     swapped.0.insert(foreign, w.all.0[&one.id].clone());
-    assert_eq!(follow(&swapped, &w.keys(), Some(&one), &foreign, NOW), Err(Refused::List(ListError::Other("state"))));
+    assert_eq!(
+        follow(&swapped, &w.keys(), Some(&one), &[], &foreign, NOW),
+        Err(Refused::List(ListError::Other("state")))
+    );
 }
 
 #[test]
@@ -334,6 +350,272 @@ fn a_second_branch_is_a_contradiction() {
     let first = w.publish(1, None, &["z"]);
     let found = w.follow(Some(&two), &first.id).unwrap();
     assert_eq!(found.outcome, Outcome::Contradiction { other: first.id, shared: None });
+}
+
+fn taken(followed: Followed) -> (Head, Option<Refused>) {
+    match followed.outcome {
+        Outcome::Taken { head, passed, unchecked } if unchecked.is_empty() => (*head, passed),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// One slip of the keeper must not shut out everybody who comes new.
+#[test]
+fn the_newest_state_that_breaks_no_rule_is_taken() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a", "b"]);
+    let two = w.publish(1, Some(&one), &["a", "b", "c"]);
+    let shelves = BTreeMap::from([(Class::Text, 1)]);
+    let three = w.forge(1, &two, &two.entries, |s| s.shelves = shelves);
+    let why = Refused::Content(3, ContentError::Shelves(Class::Text));
+    for mine in [None, Some(&one)] {
+        assert_eq!(taken(w.follow(mine, &three).unwrap()), (two.clone(), Some(why.clone())));
+    }
+    assert_eq!(w.follow(Some(&two), &three), Err(why));
+
+    // Damage is no broken rule: else a damaged stick would pass an old state off as the newest.
+    let three = w.publish(1, Some(&two), &["a", "b", "c", "d"]);
+    let whole = w.all.clone();
+    w.all.0.remove(&three.state.index);
+    assert_eq!(w.follow(None, &three.id), Err(Refused::Content(3, ContentError::Missing("the index"))));
+    w.all.0.insert(three.state.index, b"[]".to_vec());
+    assert!(matches!(w.follow(None, &three.id), Err(Refused::Content(3, ContentError::Damaged(..)))));
+    w.all = whole;
+    // Nor is a date to come: a thief could put the states of the next months on one stick.
+    let late = State { number: 3, previous: two.id, ..two.state.clone() };
+    let late = w.sign(1, &late, NOW + 25 * 3_600_000);
+    assert_eq!(w.follow(Some(&one), &late), Err(Refused::Future(3)));
+}
+
+/// Everybody sees a fault of the chain alike, so the state does not count, and the keeper signs a right one instead.
+#[test]
+fn a_fault_of_the_chain_does_not_end_a_list() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let two = w.publish(1, Some(&one), &["a", "b"]);
+    type Change = fn(&mut State);
+    let faults: [(Change, Refused); 4] = [
+        (|s| s.number = 4, Refused::Number(4, 2)),
+        (|s| s.number = 2, Refused::Number(2, 2)),
+        (|s| s.earlier = Some(s.previous), Refused::Earlier(3)),
+        (|s| s.keys = Some(s.list), Refused::Keys(3)),
+    ];
+    let three = w.publish(1, Some(&two), &["a", "b", "c"]);
+    for (change, why) in faults {
+        let faulty = w.forge(1, &two, &two.entries, change);
+        let faulty = neforgeso_core::follow::head(&w.all, &w.keys(), &faulty).unwrap();
+        let after = w.forge(1, &faulty, &two.entries, |_| ());
+        for tip in [faulty.id, after] {
+            assert_eq!(taken(w.follow(Some(&one), &tip).unwrap()), (two.clone(), Some(why.clone())));
+            assert_eq!(w.follow(Some(&two), &tip), Err(why.clone()));
+            // No contradiction to the right one.
+            assert_eq!(w.follow(Some(&three), &tip), Err(why.clone()));
+        }
+    }
+    assert_eq!(w.take(Some(&two), &three.id), three);
+}
+
+#[test]
+fn a_contradiction_is_resolved() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["o"]);
+    let a = w.publish(1, Some(&one), &["o", "a"]);
+    let a = w.publish(1, Some(&a), &["o", "a", "aa"]);
+    let b = w.publish(1, Some(&one), &["o", "b"]);
+    let goes_on = w.publish(1, Some(&a), &["o", "a", "aa", "aaa"]);
+    let contradiction = Outcome::Contradiction { other: b.id, shared: Some(one.id) };
+    assert_eq!(w.follow(Some(&a), &b.id).unwrap().outcome, contradiction);
+    // Until it is resolved, neither branch goes on for whoever knows both.
+    assert_eq!(w.follow_knowing(&a, &[b.id], &goes_on), contradiction);
+
+    // Goes on from the shorter branch.
+    let joined = w.join(&b, &[&a], &["o", "a", "aa", "b"]);
+    assert_eq!((joined.state.number, joined.state.previous), (4, b.id));
+    let changed = ["o", "a", "aa", "b"].map(|name| joined.entries.entries[&entry(name).work].changed);
+    assert_eq!(changed, [1, 4, 4, 2]);
+    for mine in [None, Some(&one), Some(&a), Some(&b)] {
+        assert_eq!(w.take(mine, &joined.id), joined);
+    }
+    for (mine, other) in [(&a, b.id), (&b, a.id)] {
+        assert!(matches!(w.follow_knowing(mine, &[other], &joined), Outcome::Taken { .. }));
+    }
+    let next = w.publish(1, Some(&joined), &["o", "a", "aa", "b", "c"]);
+    assert_eq!(w.take(Some(&a), &next.id), next);
+    assert_eq!(own(&w.all, &w.keys(), &next.id), Ok(Some(next.clone())));
+    for old in [&one, &a, &b, &joined] {
+        assert_eq!(w.follow(Some(&next), &old.id).unwrap().outcome, Outcome::Behind);
+    }
+    // A branch that goes on after its end was named is a new contradiction.
+    let found = w.follow(Some(&next), &goes_on.id).unwrap().outcome;
+    assert_eq!(found, Outcome::Contradiction { other: goes_on.id, shared: Some(one.id) });
+    assert_eq!(
+        neforgeso_core::follow::ends(&w.all, &w.keys(), &[one.id, a.id, b.id, goes_on.id]).unwrap(),
+        BTreeMap::from([(b.id, 2), (goes_on.id, 4)]).into_iter().collect::<Vec<_>>()
+    );
+}
+
+/// Nobody may use a resolution to lose a book or to make a new one look old.
+#[test]
+fn a_resolution_that_loses_or_backdates_something() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["o"]);
+    let a = w.publish(1, Some(&one), &["o", "a"]);
+    let b = w.publish(1, Some(&one), &["o", "b"]);
+    let ends = vec![a.id, b.id];
+    let wb = entry("b").work;
+    let resumed = |w: &mut World, number: u64, names: &[&str], change: &dyn Fn(&mut Catalogue)| {
+        let mut entries = works(names);
+        entries.renew(number, Some(&a.entries));
+        change(&mut entries);
+        w.forge(1, &a, &entries, |s| (s.number, s.resumes) = (number, Some(ends.clone())))
+    };
+    let refused = |w: &World, tip, why: ContentError| {
+        assert_eq!(w.follow(Some(&a), tip), Err(Refused::Content(3, why)));
+        // From the other branch, what is left is the contradiction to the state before it.
+        let contradiction = Outcome::Contradiction { other: *tip, shared: Some(one.id) };
+        assert_eq!(w.follow(Some(&b), tip).unwrap().outcome, contradiction);
+    };
+    let lost = resumed(&mut w, 3, &["o", "a"], &|_| ());
+    refused(&w, &lost, ContentError::Disappeared(wb));
+    let backdated = resumed(&mut w, 3, &["o", "a", "b"], &|e| e.entries.get_mut(&wb).unwrap().changed = 2);
+    refused(&w, &backdated, ContentError::Backdated(wb));
+    let rights = resumed(&mut w, 3, &["o", "a", "b"], &|e| {
+        e.entries.get_mut(&wb).unwrap().rights[0].since = Some(2);
+    });
+    refused(&w, &rights, ContentError::RightsBackdated(wb));
+    let number = resumed(&mut w, 4, &["o", "a", "b"], &|_| ());
+    assert_eq!(w.follow(Some(&a), &number), Err(Refused::Number(4, 2)));
+
+    // What a later state has lost is refused as well, for whoever skipped the one that resolved it.
+    let good = w.join(&a, &[&b], &["o", "a", "b"]);
+    let later = w.forge(1, &good, &a.entries, |s| s.resumes = None);
+    assert_eq!(taken(w.follow(Some(&a), &later).unwrap()).0, good);
+
+    // The entries of an end that nobody has are not waited for: one empty state of a thief would block for ever.
+    let part = w.all.0.remove(&b.state.index).unwrap();
+    let found = w.follow(Some(&a), &lost).unwrap().outcome;
+    assert!(matches!(found, Outcome::Taken { unchecked, .. } if unchecked == [b.id]));
+    w.all.0.insert(b.state.index, part);
+}
+
+/// An end that leads to a branch may itself have dropped a work of it.
+#[test]
+fn nothing_gets_lost_on_the_way_to_an_end() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["o"]);
+    let b = w.publish(1, Some(&one), &["o", "x"]);
+    let dropped = w.forge(1, &b, &one.entries, |_| ());
+    let dropped = neforgeso_core::follow::head(&w.all, &w.keys(), &dropped).unwrap();
+    let a = w.publish(1, Some(&one), &["o"]);
+    let joined = w.join(&a, &[&dropped], &["o"]);
+    let takes = |w: &World, mine: &Head, others: &[Sha256Hash]| {
+        let found = follow(&w.all, &w.keys(), Some(mine), others, &joined.id, NOW);
+        matches!(found, Ok(Followed { outcome: Outcome::Taken { .. }, .. }))
+    };
+    assert!(takes(&w, &a, &[]), "nobody here knows better");
+    assert!(!takes(&w, &b, &[]));
+    assert!(!takes(&w, &a, &[b.id]));
+    // Also if nobody has the entries of the end.
+    let part = w.all.0.remove(&dropped.state.index).unwrap();
+    assert!(!takes(&w, &b, &[]));
+    w.all.0.insert(dropped.state.index, part);
+    let back = w.publish(1, Some(&joined), &["o", "x"]);
+    assert_eq!(w.take(Some(&b), &back.id), back);
+}
+
+/// In which order the ends are named makes no difference.
+#[test]
+fn the_order_of_the_ends() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["o"]);
+    let b = w.publish(1, Some(&one), &["o", "b"]);
+    let b = w.publish(1, Some(&b), &["o", "b", "bb"]);
+    // The other branch has an entry that claims to be older than it is.
+    let mut old = works(&["o", "y"]);
+    old.renew(1, None);
+    let p = w.forge(1, &one, &old, |_| ());
+    let p = neforgeso_core::follow::head(&w.all, &w.keys(), &p).unwrap();
+    for ends in [vec![p.id, b.id], vec![b.id, p.id]] {
+        let mut entries = works(&["o", "y", "b", "bb"]);
+        entries.renew(4, Some(&p.entries));
+        let joined = w.forge(1, &p, &entries, |s| (s.number, s.resumes) = (4, Some(ends)));
+        for mine in [&one, &b] {
+            let found = w.follow(Some(mine), &joined);
+            assert!(!matches!(found, Ok(Followed { outcome: Outcome::Taken { .. }, .. })), "{}", mine.state.number);
+        }
+    }
+}
+
+/// A state without the form of one does not count, and is never named as the end of a branch.
+#[test]
+fn a_state_without_form() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let two = w.publish(1, Some(&one), &["a", "b"]);
+    for (name, wrong) in [("count", json!("5")), ("shelves", json!({"audio": 0})), ("number", json!("3"))] {
+        let mut state = serde_json::to_value(&two.state).unwrap();
+        (state["previous"], state["number"]) = (json!(two.id), json!(3));
+        state[name] = wrong;
+        let signer = keys(1);
+        let time = Clock::new(device_of(signer.verifying())).now(NOW);
+        let id = w.all.keep(&Signed::sign(Event::new(time, 1, None, &state).unwrap(), &signer).unwrap());
+        let (head, passed) = taken(w.follow(Some(&one), &id).unwrap());
+        assert_eq!(head, two);
+        assert!(matches!(passed, Some(Refused::Form(_))), "{name}");
+        assert!(matches!(w.follow(Some(&two), &id), Err(Refused::Form(_))));
+        let other = w.publish(1, Some(&one), &["a", "c"]);
+        let contradiction = Outcome::Contradiction { other: two.id, shared: Some(one.id) };
+        assert_eq!(w.follow(Some(&other), &id).unwrap().outcome, contradiction);
+    }
+}
+
+/// A branch the keeper never heard of holds nobody up if nothing of it is lost.
+#[test]
+fn a_branch_that_was_not_named() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["o"]);
+    let a = w.publish(1, Some(&one), &["o", "a"]);
+    let b = w.publish(1, Some(&one), &["o", "b"]);
+    let c = w.publish(1, Some(&one), &["o", "c"]);
+    let joined = w.join(&a, &[&b], &["o", "a", "b"]);
+    let contradiction = Outcome::Contradiction { other: joined.id, shared: Some(one.id) };
+    assert_eq!(w.follow(Some(&c), &joined.id).unwrap().outcome, contradiction);
+    assert_eq!(
+        w.follow_knowing(&a, &[b.id, c.id], &joined),
+        Outcome::Contradiction { other: c.id, shared: Some(one.id) }
+    );
+    let next = w.publish(1, Some(&joined), &["o", "a", "b", "c"]);
+    assert_eq!(w.take(Some(&c), &next.id), next);
+    assert!(matches!(w.follow_knowing(&a, &[b.id, c.id], &next), Outcome::Taken { .. }));
+    assert_eq!(w.follow(Some(&next), &c.id).unwrap().outcome, Outcome::Behind);
+
+    // Without a state that resolves something, having all works is not enough.
+    let all = w.publish(1, Some(&a), &["o", "a", "b", "c"]);
+    assert!(matches!(w.follow(Some(&c), &all.id).unwrap().outcome, Outcome::Contradiction { .. }));
+    // Two that resolve the same: nobody goes to and fro between them.
+    let again = w.join(&b, &[&a], &["o", "a", "b"]);
+    for (mine, tip) in [(&joined, &again), (&again, &joined)] {
+        assert!(matches!(w.follow(Some(mine), &tip.id).unwrap().outcome, Outcome::Contradiction { .. }));
+    }
+}
+
+/// The first states already contradict each other, and the key was changed afterwards.
+#[test]
+fn a_contradiction_from_the_start() {
+    let mut w = World::new();
+    let a = w.publish(1, None, &["a"]);
+    let b = w.publish(1, None, &["b"]);
+    let joined = w.join(&a, &[&b], &["a", "b"]);
+    assert_eq!(w.take(Some(&b), &joined.id), joined);
+    w.change(2, Some(1), 3, 4, Some(&joined));
+    let next = w.publish(3, Some(&joined), &["a", "b", "c"]);
+    for mine in [None, Some(&a), Some(&b), Some(&joined)] {
+        assert_eq!(w.take(mine, &next.id), next);
+    }
+    // A branch of the old key is void, and no end that could be named.
+    let late = w.publish(1, Some(&a), &["a"]);
+    let named = w.forge(3, &next, &next.entries, |s| s.resumes = Some(vec![next.id, late.id]));
+    assert_eq!(w.follow(Some(&next), &named), Err(Refused::Resumes(4)));
 }
 
 #[test]
@@ -448,7 +730,7 @@ fn a_change_becomes_final() {
         assert_eq!(w.keys().disputed.len(), if planned.is_none() { 0 } else { 2 });
         let keys = w.keys_final(&[change]);
         assert_eq!((keys.newest().id, &keys.disputed, &keys.late), (change, &vec![], &vec![found]));
-        assert_eq!(follow(&w.all, &keys, Some(&two), &two.id, NOW).unwrap().outcome, Outcome::Same);
+        assert_eq!(follow(&w.all, &keys, Some(&two), &[], &two.id, NOW).unwrap().outcome, Outcome::Same);
     }
     // An emergency beside a planned change changes nothing and is not worth a word.
     let mut w = World::new();
@@ -522,7 +804,7 @@ fn one_wrong_clock_does_not_end_a_list() {
     let mut w = World::new();
     let one = w.publish(1, None, &["a"]);
     let late = NOW + 2 * 365 * 86_400_000;
-    let two = publish(&keys(1), &w.keys(), &w.founding, Some(&one), works(&["a", "b"]), late);
+    let two = publish(&keys(1), &w.keys(), &w.founding, Some(&one), &[], works(&["a", "b"]), late);
     let two = w.keep(two);
     assert_eq!(w.follow(Some(&one), &two.id), Err(Refused::Future(2)));
     assert_eq!(own(&w.all, &w.keys(), &two.id), Ok(Some(two.clone())));
@@ -669,8 +951,13 @@ fn vectors() {
         let mine = id(&case["mine"]).map(|mine| neforgeso_core::follow::head(&all, &before, &mine).unwrap());
         let finals = case["finals"].as_array().into_iter().flatten().filter_map(id).collect();
         let keys = Keys::read(&all, &list, &changes, &finals).unwrap().2;
-        let result = follow(&all, &keys, mine.as_ref(), &id(&case["tip"]).unwrap(), now);
+        let others: Vec<_> = case["others"].as_array().into_iter().flatten().filter_map(id).collect();
+        let result = follow(&all, &keys, mine.as_ref(), &others, &id(&case["tip"]).unwrap(), now);
         assert_eq!(said(&result), case["expect"], "{}: {result:?}", case["name"]);
+        if let (Some(takes), Ok(Followed { outcome: Outcome::Taken { head, .. }, .. })) = (id(&case["takes"]), &result)
+        {
+            assert_eq!(head.id, takes, "{}", case["name"]);
+        }
         let back = result.ok().and_then(|followed| followed.back);
         assert_eq!(back.is_some(), case.get("back").is_some(), "{}", case["name"]);
         if let Some(back) = back {
@@ -796,14 +1083,56 @@ fn write_vectors() {
         |_| (),
     );
     case("a work of the class text that is too large for it", Some(&three), large, start, "refused");
+    let number = w.forge(1, &two, &two.entries, |s| s.number = 4);
+    case("the newest state breaks the chain, and the one before it is taken", Some(&one), number, start, "taken");
+    case("a fault of the chain makes no contradiction", Some(&three), number, start, "refused");
+    let faulty = w.forge(1, &two, &works(&["a"]), |_| ());
+    case("the newest state has lost an entry, and the one before it is taken", Some(&one), faulty, start, "taken");
+    let joined = w.join(&two, &[&branch], &["a", "b", "c", "x"]);
+    case("a contradiction is resolved, seen from the branch it goes on from", Some(&two), joined.id, start, "taken");
+    case("a contradiction is resolved, seen from the other branch", Some(&branch), joined.id, start, "taken");
+    case("the end of a branch that was joined", Some(&joined), branch.id, start, "behind");
+    let lost = w.forge(1, &two, &two.entries, |s| s.resumes = Some(vec![two.id, branch.id]));
+    case("a resolution that lost an entry of the other branch", Some(&two), lost, start, "refused");
+    let mut old = joined.entries.clone();
+    old.entries.get_mut(&entry("x").work).unwrap().changed = 2;
+    let old = w.forge(1, &two, &old, |s| s.resumes = Some(vec![two.id, branch.id]));
+    case("a resolution in which an entry of the other branch claims to be old", Some(&two), old, start, "refused");
+    let third = w.publish(1, Some(&one), &["a", "b", "z"]);
+    case(
+        "a resolution that lacks a work of a branch it does not name",
+        Some(&third),
+        joined.id,
+        start,
+        "contradiction",
+    );
+    let all = w.publish(1, Some(&joined), &["a", "b", "c", "x", "z"]);
+    case("a resolution that has all works of a branch it does not name", Some(&third), all.id, start, "taken");
+    case("the own branch goes on while another is known", Some(&two), three.id, start, "contradiction");
+    let mut version = serde_json::to_value(&two.state).unwrap();
+    version["v"] = json!(1);
+    let signer = keys(1);
+    let time = Clock::new(device_of(signer.verifying())).now(NOW);
+    let version = w.all.keep(&Signed::sign(Event::new(time, 1, None, &version).unwrap(), &signer).unwrap());
+    case("a state of a version that is not known", Some(&one), version, start, "refused");
+    let mut place = same.clone();
+    place.entries.get_mut(&entry("a").work).unwrap().rights[0].place = "pt".into();
+    place.entries.get_mut(&entry("a").work).unwrap().rights[0].since = None;
+    let place = w.forge(1, &one, &place, |_| ());
+    case("a right for a place that is none counts as not cleared", Some(&one), place, start, "taken");
     for case in &mut cases {
         match case["name"].as_str().unwrap() {
             "an emergency takes a reader back" | "a planned change beats an emergency" => case["back"] = json!(two.id),
             "a planned change that is final stays, whatever else turns up" => case["finals"] = json!([planned[1]]),
+            "the newest state breaks the chain, and the one before it is taken"
+            | "the newest state has lost an entry, and the one before it is taken" => case["takes"] = json!(two.id),
+            "the own branch goes on while another is known" => case["others"] = json!([branch.id]),
             _ => {}
         }
     }
 
+    // Signatures are random: those of objects that are there already stay, so that a change shows what is new.
+    let before: Value = serde_json::from_slice(&fs::read(VECTORS).unwrap()).unwrap();
     let mut signed = Map::new();
     let mut bytes = Map::new();
     for (hash, content) in &w.all.0 {
@@ -811,12 +1140,14 @@ fn write_vectors() {
         if value.is_array() {
             bytes.insert(hash.to_string(), String::from_utf8(content.clone()).unwrap().into());
         } else {
-            signed.insert(hash.to_string(), value);
+            let hash = hash.to_string();
+            signed.insert(hash.clone(), before["signed"].get(&hash).cloned().unwrap_or(value));
         }
     }
     let about = "What a reader of the list that stands at `mine` does with the state `tip`, once it knows `changes` \
         (protocol, 4.3 to 4.6). `back`: where changes of key take it first. `bytes` are texts, hashed as they are; `signed` are objects, \
-        named by the id of their event. `finals`: changes the reader has followed for so long that they are final.";
+        named by the id of their event. `finals`: changes the reader has followed for so long that they are final. \
+        `others`: ends of branches the reader knows that contradict `mine`. `takes`: the state taken, if it is not `tip`.";
     let file = json!({"about": about, "v": 0, "now_ms": NOW, "list": w.founding.id(), "cases": cases, "signed": signed,
         "bytes": bytes});
     fs::write(VECTORS, serde_json::to_string_pretty(&file).unwrap() + "\n").unwrap();

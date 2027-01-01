@@ -83,6 +83,7 @@ pub struct State {
     /// The bits used for the shelves of each class.
     #[serde(default)]
     pub shelves: BTreeMap<Class, u32>,
+    /// The ends of all branches of a contradiction that this state resolves, `previous` among them.
     #[serde(default, deserialize_with = "there", skip_serializing_if = "Option::is_none")]
     pub resumes: Option<Vec<Sha256Hash>>,
 }
@@ -151,6 +152,39 @@ pub fn read<T: Kind>(json: &[u8], id: &Sha256Hash) -> Result<(Signed, T), ListEr
 /// Whether `key` signed the object of the kind `T`.
 pub fn verify<T: Kind>(signed: &Signed, key: &HybridVerifyingKey) -> Result<(), ListError> {
     signed.verify(DOMAIN, key).map(drop).map_err(|_| ListError::Signature(T::WHAT))
+}
+
+impl State {
+    /// A state that is whole, but has not the form of one: with what is needed to go on to the one before it.
+    pub(crate) fn without_form(json: &[u8], id: &Sha256Hash) -> Option<(Signed, State)> {
+        #[derive(Deserialize)]
+        struct Least {
+            list: Sha256Hash,
+            previous: Sha256Hash,
+            #[serde(default)]
+            number: Value,
+        }
+        let signed = Signed::read(json).ok().filter(|_| json.len() <= SIGNED_MOST)?;
+        if signed.id() != *id || signed.event().kind != Self::KIND {
+            return None;
+        }
+        let Least { list, previous, number } = signed.event().payload().ok()?;
+        let state = State {
+            kind: Self::KIND.into(),
+            v: VERSION,
+            list,
+            number: number.as_u64().unwrap_or(0),
+            previous,
+            earlier: None,
+            keys: None,
+            count: 0,
+            parts: 0,
+            index: *id,
+            shelves: BTreeMap::new(),
+            resumes: None,
+        };
+        Some((signed, state))
+    }
 }
 
 impl KeyChange {
@@ -228,16 +262,21 @@ pub struct Published {
     pub parts: Parts,
 }
 
-/// Signs the next state of a catalogue with `entries`, after `head`. `changed` and `since` are set here.
+/// Signs the next state of a catalogue with `entries`, after `head`. `changed` and `since` are set here. `branches` are the
+/// ends of other branches, with their numbers, if the state is to resolve a contradiction; `entries` has to have theirs.
 pub fn publish(
     signer: &HybridKeys,
     keys: &Keys,
     founding: &Signed,
     head: Option<&Head>,
+    branches: &[(Sha256Hash, u64)],
     mut entries: Catalogue,
     now_ms: u64,
 ) -> Published {
-    let number = head.map_or(0, |head| head.state.number) + 1;
+    let number =
+        branches.iter().map(|(_, number)| *number).chain(head.map(|head| head.state.number)).max().unwrap_or(0) + 1;
+    let resumes = head.filter(|_| !branches.is_empty());
+    let resumes = resumes.map(|head| [head.id].into_iter().chain(branches.iter().map(|(id, _)| *id)).collect());
     entries.renew(number, head.map(|head| &head.entries));
     let parts = entries.to_parts();
     let shelves = entries.shelves();
@@ -253,7 +292,7 @@ pub fn publish(
         parts: parts.parts.len() as u64,
         index: Sha256Hash::of(&parts.index),
         shelves,
-        resumes: None,
+        resumes,
     };
     let own = |signed: &Signed| *signed.key() == signer.verifying().id();
     let last = head.map(|head| &head.signed).filter(|s| own(s)).or(Some(founding).filter(|s| head.is_none() && own(s)));

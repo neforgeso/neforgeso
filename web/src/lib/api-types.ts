@@ -135,6 +135,8 @@ export interface components {
         Work: {
             /** @description Its authors. */
             by: string[];
+            /** @description Whether the catalogue has two versions, and only the one shown here has this work. */
+            disputed: boolean;
             /** @description `sha256:…` */
             id: string;
             /** @description `text` or `scan`. */

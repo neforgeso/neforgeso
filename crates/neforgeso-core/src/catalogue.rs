@@ -121,6 +121,9 @@ pub enum ContentError {
     Missing(&'static str),
     #[error("{0} cannot be read: {1}")]
     Unreadable(&'static str, String),
+    /// Not what the keeper signed: nothing that says anything about the list.
+    #[error("{0} is damaged: {1}")]
+    Damaged(&'static str, String),
     #[error("the index or the parts do not fit the state: {0}")]
     Form(String),
     #[error("the entry of {0} has disappeared")]
@@ -214,8 +217,8 @@ impl Catalogue {
     /// there (protocol, 4.6).
     pub fn check_after(&self, number: u64, before: Option<(u64, &Catalogue)>) -> Result<(), ContentError> {
         let (taken, old) = before.map_or((0, None), |(number, old)| (number, Some(old)));
-        if let Some(gone) = old.and_then(|old| old.entries.keys().find(|work| !self.entries.contains_key(work))) {
-            return Err(ContentError::Disappeared(*gone));
+        if let Some(gone) = old.and_then(|old| old.without(self).next()) {
+            return Err(ContentError::Disappeared(gone));
         }
         let fresh = |named: u64| named > taken && named <= number;
         for (work, entry) in &self.entries {
@@ -241,6 +244,11 @@ impl Catalogue {
             }
         }
         Ok(())
+    }
+
+    /// The works that stand here and not in `other`.
+    pub fn without(&self, other: &Catalogue) -> impl Iterator<Item = Sha256Hash> {
+        self.entries.keys().filter(|work| !other.entries.contains_key(work)).copied()
     }
 
     /// Sets `changed` and `since` for the state `number` that follows `before`, whatever the entries said.
@@ -280,10 +288,9 @@ fn fetch<T: serde::de::DeserializeOwned>(
     hash: &Sha256Hash,
     what: &'static str,
 ) -> Result<T, ContentError> {
-    let bytes =
-        source.bytes(hash).map_err(|e| ContentError::Unreadable(what, e))?.ok_or(ContentError::Missing(what))?;
+    let bytes = source.bytes(hash).map_err(|e| ContentError::Damaged(what, e))?.ok_or(ContentError::Missing(what))?;
     if Sha256Hash::of(&bytes) != *hash {
-        return Err(ContentError::Unreadable(what, "it does not have its hash".into()));
+        return Err(ContentError::Damaged(what, "it does not have its hash".into()));
     }
     if bytes.len() > PART_MOST {
         return Err(ContentError::Unreadable(what, "it is larger than 16 MiB".into()));

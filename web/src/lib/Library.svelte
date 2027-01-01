@@ -53,7 +53,7 @@
       The catalogue {one.name || one.id} is not in order: {one.wrong}
     {:else}
       There are two versions of the catalogue {one.name}, both signed. Until its keeper settles that, nothing new is taken
-      over; what was here before is here still.
+      over; what was here before is here still. Works that only one of them has are marked as disputed.
     {/if}
   </p>
 {/each}
@@ -78,6 +78,7 @@
       <li>
         <a href={workAddress(work.id)} onclick={go}><bdi>{work.title}</bdi></a>
         {#if work.removed}<span class="mark">removed</span>{/if}
+        {#if work.disputed}<span class="mark">disputed</span>{/if}
         <span class="quiet">
           <bdi>{work.by.join(", ")}</bdi>{#if work.made}{work.by.length ? ", " : ""}<bdi>{work.made}</bdi>{/if}
           {#if all.length > 1}– <bdi>{from.join(", ")}</bdi>{/if}

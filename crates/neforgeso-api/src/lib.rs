@@ -110,6 +110,8 @@ struct Work {
     rights: Vec<Right>,
     /// Whether the catalogue has marked it as removed.
     removed: bool,
+    /// Whether the catalogue has two versions, and only the one shown here has this work.
+    disputed: bool,
 }
 
 /// What a catalogue has recorded about the rights in a work.
@@ -233,8 +235,20 @@ fn catalogue(listed: Listed) -> Catalogue {
             place: one.place,
             status: one.status,
         });
-        let removed = more.contains_key("removed");
-        Work { id: work.to_string(), title, by, lang, made, kind, stage, size, rights: rights.collect(), removed }
+        let (removed, disputed) = (more.contains_key("removed"), listed.disputed.contains(&work));
+        Work {
+            id: work.to_string(),
+            title,
+            by,
+            lang,
+            made,
+            kind,
+            stage,
+            size,
+            rights: rights.collect(),
+            removed,
+            disputed,
+        }
     });
     Catalogue {
         id: listed.list.to_string(),

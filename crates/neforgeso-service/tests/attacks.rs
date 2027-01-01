@@ -492,3 +492,46 @@ mod prepared_sticks {
         assert_eq!(fs::metadata(place.0.join("keeper-keys")).unwrap().mode() & 0o777, 0o700);
     }
 }
+
+/// A thief's change of key lies on the stick the keeper copies to. What the library remembers of it has to be in it.
+#[test]
+fn a_prepared_stick_does_not_lock_the_keeper_out() {
+    let place = Place::new();
+    let (keeper, code) = place.kept("keeper", &["Faust"]);
+    let stick = place.dir("stick");
+    keeper.copy(&stick).unwrap();
+    let evil = place.library("evil");
+    let list = follow_new(&evil, &stick).list;
+    evil.commit(evil.change_key(Some(list), &code, true, None).unwrap()).unwrap();
+    evil.copy(&stick).unwrap();
+    only(keeper.copy(&stick).unwrap());
+    fs::remove_dir_all(&stick).unwrap();
+    assert_eq!(keeper.list().unwrap().0[0].wrong, None);
+    keeper.commit(keeper.change_key(None, &code, false, None).unwrap()).unwrap();
+    place.add(&keeper, "Emma");
+    keeper.publish().unwrap();
+    assert_eq!(titles(&keeper), ["Emma", "Faust"]);
+}
+
+/// The newer stick has lost its newest entries and a state on the way down.
+#[test]
+fn a_newer_stick_with_two_faults_is_not_set_back() {
+    let place = Place::new();
+    let (keeper, _) = place.kept("keeper", &["Faust"]);
+    let old = place.dir("old");
+    keeper.copy(&old).unwrap();
+    let late = place.library("late");
+    let list = follow_new(&late, &old).list;
+    let stick = place.dir("stick");
+    let mut states = Vec::new();
+    for work in ["Emma", "Odyssey"] {
+        place.add(&keeper, work);
+        keeper.publish().unwrap();
+        keeper.copy(&stick).unwrap();
+        states.push(state_id(&stick, list));
+    }
+    fs::remove_file(index(&stick, &states[1])).unwrap();
+    fs::remove_file(under("signed", &stick, &states[0])).unwrap();
+    assert_eq!(only(late.copy(&stick).unwrap()).became, Became::Behind);
+    assert_eq!(state_id(&stick, list), states[1]);
+}

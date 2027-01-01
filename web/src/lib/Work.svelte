@@ -46,6 +46,7 @@
   <section>
     <h2>In the catalogue <bdi>{from.name}</bdi></h2>
     {#if work.removed}<p class="wrong">The catalogue has marked this work as removed.</p>{/if}
+    {#if work.disputed}<p class="wrong">This catalogue has two versions, both signed, and only one of them has this work.</p>{/if}
     <dl>
       {#if said.length > 1}<dt>Title</dt><dd><bdi>{work.title}</bdi></dd>{/if}
       {#if work.lang.length}<dt>Language</dt><dd>{work.lang.map(language).join(", ")}</dd>{/if}

@@ -65,7 +65,11 @@ commands! {
             stage: Option<String>,
         },
         /// Sign a new state of the catalogue with everything added.
-        Publish,
+        Publish {
+            /// Join two versions of the catalogue that are both yours, as after a restored backup: the new state has the works of both. If somebody else has the key, change it instead.
+            #[arg(long)]
+            resolve: bool,
+        },
         /// Show the catalogues and their works.
         List,
         /// Read everything and compare every hash.
@@ -188,10 +192,21 @@ fn run(nefo: Nefo) -> Result<bool> {
             println!("It is in the catalogue after `nefo publish`.");
             Ok(true)
         }
-        Command::Publish => {
+        Command::Publish { resolve: false } => {
             let (number, count) = library.publish()?;
             println!("State {number} is signed: {}.", works(count));
             Ok(true)
+        }
+        Command::Publish { resolve: true } => {
+            let signed = library.resolve()?;
+            println!("State {} is signed and joins the versions: {}.", signed.number, works(signed.works));
+            if signed.missing > 0 {
+                println!("The entries of {} of them are not here, so works may be missing.", signed.missing);
+            }
+            println!(
+                "`nefo check` says whether all works are here; `nefo follow` with the other copy brings the rest."
+            );
+            Ok(signed.missing == 0)
         }
         Command::List => {
             let (catalogues, waiting) = library.list()?;
@@ -212,7 +227,8 @@ fn run(nefo: Nefo) -> Result<bool> {
                     );
                 }
                 for entry in &one.entries {
-                    println!("  - {}", described(entry));
+                    let disputed = if one.disputed.contains(&entry.work) { " (disputed)" } else { "" };
+                    println!("  - {}{disputed}", described(entry));
                 }
             }
             if !waiting.is_empty() {
@@ -343,7 +359,7 @@ fn report(one: &Report, copy: bool) -> bool {
         Became::Contradiction { .. } => {
             fine = false;
             println!("  Contradiction: there are two versions of it, both signed. Nothing was taken over.");
-            println!("  Ask whoever keeps the catalogue.");
+            println!("  Ask whoever keeps the catalogue. If that is you: `nefo publish` says what to do.");
         }
         Became::Unfinished => {
             fine = false;
