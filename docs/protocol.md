@@ -5,7 +5,7 @@ nav_order: 2
 
 # The protocol between nodes
 
-**Draft 0.9, 2026-12-28.** A proposal, to be discussed. A first program speaks the part that needs no network, and everything in it may change. Decided are
+**Draft 0.9, 2026-12-28;** section 2.1 was added on 2027-01-01 and changes no rule. A proposal, to be discussed. A first program speaks the part that needs no network, and everything in it may change. Decided are
 pledges for whole shelves, silent nodes, and, from the first version on, Tor, direct ways through routers and private networks. Three independent reviews attacked earlier drafts, the last one the program as well, and a small simulation played section 6 with a hundred nodes; what they found is worked in
 here. What is not settled is marked **OPEN**. The principles are in
 [the design](design.md), section 1; why there is such a library at all is in the [whitepaper](https://github.com/neforgeso/whitepaper).
@@ -44,9 +44,8 @@ No message puts a work on somebody else's node, none deletes anything there, and
 - **Hashes** are SHA-256, written `sha256:` and 64 lowercase hex digits.
 - **Keys** are kernoid's hybrid keys: Ed25519 and ML-DSA-65 together, and both signatures MUST hold. A key's id is the hash of its
   bytes. A key takes 1,984 bytes, a signature 3,373.
-- **Signed objects** are signed events of kernoid (KPR 0013) in the domain named below. The members `type`, `kind`, `time`, `seq` and
-  `prev` belong to the event; everything named in this document stands beside them. A signed object is named by the id of its event
-  and fetched under that id.
+- **Signed objects** are signed events of kernoid (KPR 0013) in the domain named below. The members `type`, `time`, `seq` and `prev` belong to every event; `kind` and everything else named
+  in this document stands beside them. A signed object is named by the id of its event and fetched under that id. Section 2.1 says byte by byte what is signed.
 - **The id does not cover the signature.** So whoever takes over a signed object MUST check its signature, not only its id. If two copies have the same id and only one has a
   valid signature, that one is kept and the other replaced. An object of a known key whose signature is not valid is **damage**: it is fetched again, and is never a reason to go back
   to an older state.
@@ -65,6 +64,73 @@ No message puts a work on somebody else's node, none deletes anything there, and
   reader does.
 
 A catalogue entry takes about 400 bytes, a hybrid signature 4,500 as text. That is why whole lists are signed, never single entries.
+
+### 2.1 What is signed, byte by byte
+
+`+` puts bytes one after the other, `0x00` is one zero byte, and words in quotation marks are their ASCII bytes.
+
+**A key** is the 32 bytes of an Ed25519 key followed by the 1,952 bytes of an ML-DSA-65 key. **A signature** is the 64 bytes of Ed25519 followed by the 3,309 of ML-DSA-65. In JSON both are
+base64url without padding. The id of a key is SHA-256 over its 1,984 bytes.
+
+**To sign a message**, both halves sign the same bytes:
+
+```
+signed bytes = "neforgeso/crypt hybrid signature v1" + 0x00 + message
+Ed25519      = RFC 8032, Ed25519 (not Ed25519ph or Ed25519ctx), over the signed bytes
+ML-DSA-65    = FIPS 204, pure (not HashML-DSA), over the signed bytes, with the context string "neforgeso/crypt"
+```
+
+Whoever checks the Ed25519 half MUST use the equation without the cofactor and refuse a key or an `R` of small order; otherwise two programs could judge one signature differently.
+
+**The message** depends on what is signed:
+
+| What | Message |
+|---|---|
+| a signed object | `"kernoid signed event v1" + 0x00 + event` |
+| `current` in a change of key (section 4.5) | `"neforgeso key v0" + 0x00 + statement` |
+| an answer, a connection | `"neforgeso answer v0"` or `"neforgeso connection v0"`, then `0x00`. **OPEN:** the exact bytes after it; no program makes these signatures yet |
+
+- `event` is the canonical JSON of the whole member `event` of the signed object, with `type`, `time`, `seq`, `prev` and members the reader does not know.
+- `statement` is the canonical JSON of an object with exactly these eight members of the change: `kind`, `v`, `list`, `after`, `key`, `recovery`, `last`, `signer`. Any other member is not covered by `current`, only by the
+  signature of the recovery key.
+
+**A signed object** has exactly four members, and one with others MUST be refused, as no signature covers them. This is the first state of the list in the test vectors, with its signature shortened:
+
+```json
+{
+  "type": "signed",
+  "key": "sha256:a85087e456bdf74dcd431c7026107cc965c403d724084e2ee61dc83582122026",
+  "sig": "5l25kP5-C5om…",
+  "event": {
+    "type": "event",
+    "kind": "neforgeso_state",
+    "time": {
+      "wall_ms": 1800000000000,
+      "counter": 1,
+      "device": "a85087e456bdf74dcd431c7026107cc965c403d724084e2ee61dc83582122026"
+    },
+    "seq": 2,
+    "prev": "sha256:5b20d3407d648c8b8d343a42090c0e167317a860828cc0e8229fbd3e7242b333",
+    "v": 0,
+    "list": "sha256:5b20d3407d648c8b8d343a42090c0e167317a860828cc0e8229fbd3e7242b333",
+    "number": 1,
+    "previous": "sha256:5b20d3407d648c8b8d343a42090c0e167317a860828cc0e8229fbd3e7242b333",
+    "count": 2,
+    "parts": 1,
+    "index": "sha256:a6f0159fa3a303b563ea1c15bb1affa41f482be5159ae7ca01c218ffe6ae9755",
+    "shelves": {"large": 0, "text": 0}
+  }
+}
+```
+
+- `key` is the id of the key that signed. The key itself is in the founding record or in a change of key.
+- **The id** is SHA-256 over the canonical JSON of `event`, 567 bytes here: `sha256:b0e664dfc321f3cac1e000bed3c2fc4b7860a2f259e35290f29aafd041923582`. Neither `key` nor `sig` is in it.
+- `time` has exactly three members. `wall_ms` counts milliseconds since 1970-01-01 UTC, `counter` orders what was signed in the same millisecond, and `device` MUST be the 64 digits of `key`.
+- `seq` is a whole number from 1, and `prev` a hash or `null`. Both MUST be there, but their values are not checked.
+- The examples in section 4 leave out `type`, `time`, `seq`, `prev` and the signature.
+
+Whole signed objects, and what a reader does with them in 27 cases, are in
+[`vectors.json`](https://github.com/neforgeso/neforgeso/blob/main/crates/neforgeso-core/tests/vectors.json).
 
 ## 3. Works
 
@@ -233,7 +299,7 @@ A signed object of the kind `neforgeso_key`:
 ```
 
 - It is signed with the **recovery key**, which stands in `signer`; its id MUST be the one named before. The current key alone cannot change anything.
-- `current` is a signature of the current key over the canonical JSON of the members shown here, without `current` itself and without those of the event (`type`, `time`, `seq`, `prev`), with the label `neforgeso key v0` and a zero byte before it. With it the change is a **planned** one, without it an
+- `current` is a signature of the current key over the members shown here without `current` itself (section 2.1). With it the change is a **planned** one, without it an
   **emergency**. A change whose `current` is not valid does not count at all.
 - `after` is the change before it, or the founding record. `last` is the last state that counts with the old key; if that key signed none, the same as in the change before, or the founding record.
 - **Of the states of the old key, only `last` and those its `previous` leads to count.** All others are void, wherever they branch off, and are no contradiction. So whoever has stolen an old key cannot disturb the list with it any more.

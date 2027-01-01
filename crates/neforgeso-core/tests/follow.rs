@@ -601,6 +601,22 @@ fn vectors() {
     }
 }
 
+/// The signed object the protocol shows (2.1) is the one in `vectors.json`, and has the id named there.
+#[test]
+fn the_example_of_the_protocol() {
+    let text = include_str!("../../../docs/protocol.md");
+    let (_, section) = text.split_once("### 2.1 ").unwrap();
+    let (json, after) = section.split_once("```json").unwrap().1.split_once("```").unwrap();
+    let shown: Value = serde_json::from_str(json).unwrap();
+    let file: Value = serde_json::from_slice(&fs::read(VECTORS).unwrap()).unwrap();
+    let event = kernoid_core::to_canonical_vec(&shown["event"]).unwrap();
+    let id = Sha256Hash::of(&event).to_string();
+    assert!(after.contains(&format!("{} bytes here: `{id}`", event.len())), "{id}, {} bytes", event.len());
+    let whole = &file["signed"][&id];
+    assert_eq!((&shown["event"], &shown["key"]), (&whole["event"], &whole["key"]));
+    assert!(whole["sig"].as_str().unwrap().starts_with(shown["sig"].as_str().unwrap().trim_end_matches('…')));
+}
+
 /// Writes `vectors.json` anew: `cargo test -p neforgeso-core --test follow -- --ignored write_vectors`. Signatures
 /// change each time, so only when a case is added.
 #[test]
