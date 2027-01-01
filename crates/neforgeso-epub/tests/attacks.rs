@@ -558,7 +558,7 @@ fn uses_that_show_others() {
     for place in ["", "#a", "#xpointer(id('a'))"] {
         let show = format!("<svg xmlns=\"http://www.w3.org/2000/svg\"><use href=\"../tree.svg{place}\"/></svg>");
         let tree = "<g id=\"a\"><use href=\"#c\"/></g><rect id=\"c\"/>";
-        let book = edited(&[("tree.svg", MARK, &tree), ("one b.xhtml", MARK, &show)], &[]);
+        let book = edited(&[("tree.svg", MARK, tree), ("one b.xhtml", MARK, &show)], &[]);
         refused(&check(&book), Rule::Passive, "another `<use>`", place);
     }
     for body in [
