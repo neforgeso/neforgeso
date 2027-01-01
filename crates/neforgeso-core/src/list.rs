@@ -139,6 +139,9 @@ pub fn read<T: Kind>(json: &[u8], id: &Sha256Hash) -> Result<(Signed, T), ListEr
     if signed.event().kind != T::KIND {
         return Err(unreadable(format!("it is a {:?}", signed.event().kind)));
     }
+    if !whole_numbers(&signed) {
+        return Err(unreadable("a number is below 0".into()));
+    }
     // Before anything else: what a newer version means by the other members is not known.
     let all: Value = signed.event().payload().map_err(|e| unreadable(e.to_string()))?;
     match all.get("v") {
@@ -147,6 +150,27 @@ pub fn read<T: Kind>(json: &[u8], id: &Sha256Hash) -> Result<(Signed, T), ListEr
     }
     let payload = signed.event().payload().map_err(|e| unreadable(e.to_string()))?;
     Ok((signed, payload))
+}
+
+/// Whether no number is below 0, also in members that are not known. That it is whole and not too large is part of the
+/// canonical form.
+fn whole_numbers(signed: &Signed) -> bool {
+    signed.event().payload().is_ok_and(|all: Value| whole(&all))
+}
+
+fn whole(value: &Value) -> bool {
+    match value {
+        Value::Number(number) => number.is_u64(),
+        Value::Array(all) => all.iter().all(whole),
+        Value::Object(all) => all.values().all(whole),
+        _ => true,
+    }
+}
+
+/// The same for canonical JSON. Only where a number below 0 might stand is it read for this.
+pub(crate) fn whole_numbers_in(json: &[u8]) -> bool {
+    let sign = |two: &[u8]| two[1] == b'-' && matches!(two[0], b':' | b',' | b'[');
+    !json.windows(2).any(sign) || serde_json::from_slice(json).is_ok_and(|all| whole(&all))
 }
 
 /// Whether `key` signed the object of the kind `T`.
@@ -163,12 +187,14 @@ impl State {
             previous: Sha256Hash,
             #[serde(default)]
             number: Value,
+            #[serde(default)]
+            resumes: Value,
         }
         let signed = Signed::read(json).ok().filter(|_| json.len() <= SIGNED_MOST)?;
-        if signed.id() != *id || signed.event().kind != Self::KIND {
+        if signed.id() != *id || signed.event().kind != Self::KIND || !whole_numbers(&signed) {
             return None;
         }
-        let Least { list, previous, number } = signed.event().payload().ok()?;
+        let Least { list, previous, number, resumes } = signed.event().payload().ok()?;
         let state = State {
             kind: Self::KIND.into(),
             v: VERSION,
@@ -181,7 +207,7 @@ impl State {
             parts: 0,
             index: *id,
             shelves: BTreeMap::new(),
-            resumes: None,
+            resumes: serde_json::from_value(resumes).ok(),
         };
         Some((signed, state))
     }

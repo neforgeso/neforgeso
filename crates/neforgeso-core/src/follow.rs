@@ -277,15 +277,19 @@ impl<'a, S: Source> Chains<'a, S> {
         self.line(one).map(|(id, _)| id).find(|id| theirs.contains(id))
     }
 
-    /// Whether `tip` resolves a contradiction after it parted from `other`, or leads to `other`.
-    fn resumed(&self, tip: &Sha256Hash, other: &Sha256Hash) -> bool {
-        let shared = self.shared(tip, other);
-        self.leads_to(tip, other)
-            || self.line(tip).take_while(|(id, _)| Some(*id) != shared).any(|(_, link)| link.state.resumes.is_some())
+    /// Whether the branch of `tip` resolved a contradiction that the one of `other` knows nothing of.
+    fn resolved(&self, tip: &Sha256Hash, other: &Sha256Hash) -> bool {
+        self.line(tip).any(|(id, link)| link.state.resumes.is_some() && !self.leads_to(other, &id))
     }
 
-    /// Whether nobody who stood at `other` loses anything with `new`: it leads there, or resolves a contradiction after it
-    /// parted from there and has all works of that branch. Only a higher number is taken then, so nobody goes round in circles.
+    /// Whether `tip` leads to `other`, or resolves a contradiction, and `other` does not. If both do, neither settles the
+    /// other: they would overtake each other for ever, and a reader would change sides each time.
+    fn resumed(&self, tip: &Sha256Hash, other: &Sha256Hash) -> bool {
+        self.leads_to(tip, other) || self.resolved(tip, other) && !self.resolved(other, tip)
+    }
+
+    /// Whether nobody who stood at `other` loses anything with `new`: it leads there, or alone of both resolves a
+    /// contradiction and has all works of that branch. Only a higher number is taken then.
     fn covers(&self, new: &Head, other: &Sha256Hash) -> bool {
         if self.leads_to(&new.id, other) {
             return true;
@@ -525,7 +529,17 @@ fn follow_in<S: Source>(
     }
 
     // The ends of branches that a refused state was to join. Whoever stands before they part takes none of them.
-    let mut refused_ends: Vec<Sha256Hash> = Vec::new();
+    let counting = |end: &Sha256Hash| {
+        let place = chains.links.get(end).filter(|_| chains.counts.get(end).is_some_and(Result::is_ok))?.place;
+        (!old(place) || standing(source, keys, end) == Ok(Some(*end))).then_some(*end)
+    };
+    let named = |state: &State| -> Vec<Sha256Hash> {
+        let ends = state.resumes.iter().flatten().filter(|_| base.is_some() && !whole);
+        ends.filter_map(counting).collect()
+    };
+    let faulty = chains.line(tip).take_while(|(id, _)| chains.counts[id].is_err());
+    let mut refused_ends: Vec<Sha256Hash> = faulty.flat_map(|(_, link)| named(&link.state)).collect();
+    let mut kept_out = None;
     let line: Vec<Sha256Hash> = chains.line(&top).map(|(id, _)| id).collect();
     for id in line.iter().take_while(|id| before.as_ref().is_none_or(|before| before.id != **id)) {
         let unsettled = |settled: &dyn Fn(&Sha256Hash) -> bool| {
@@ -538,7 +552,9 @@ fn follow_in<S: Source>(
         }
         let apart = |end: &&Sha256Hash| !chains.leads_to(id, end) && !chains.leads_to(end, id);
         if let Some(end) = refused_ends.iter().find(apart) {
-            return done(Outcome::Contradiction { other: *end, shared: chains.shared(id, end) });
+            // What stood before they parted may still be taken.
+            kept_out.get_or_insert(Outcome::Contradiction { other: *end, shared: chains.shared(id, end) });
+            continue;
         }
         // A later state repairs the date of those before it. But nobody goes back for it: else a thief could put states for
         // months to come on one stick, and a reader would take one after the other (protocol, 4.5, rule 2).
@@ -568,15 +584,13 @@ fn follow_in<S: Source>(
         match checked {
             Ok(outcome) => return done(outcome),
             Err(why) if why.breaks_a_rule() => {
-                if base.is_some() && !whole {
-                    refused_ends.extend(state.resumes.iter().flatten());
-                }
+                refused_ends.extend(named(state));
                 passed = passed.or(Some(why));
             }
             Err(why) => return Err(why),
         }
     }
-    behind(passed)
+    kept_out.map_or_else(|| behind(passed), done)
 }
 
 /// The ends of the branches these states stand in, with their numbers: those that none of the others leads to.

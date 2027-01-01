@@ -74,6 +74,9 @@ impl Manifest {
         if canonicalize(bytes).map_err(|e| form(e.to_string()))? != bytes {
             return Err(WorkError::NotCanonical);
         }
+        if !crate::list::whole_numbers_in(bytes) {
+            return Err(form("a number is below 0".into()));
+        }
         let manifest: Manifest = from_root(bytes).map_err(|e| form(e.to_string()))?;
         manifest.check()?;
         Ok(manifest)

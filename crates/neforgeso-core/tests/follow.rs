@@ -1186,6 +1186,43 @@ fn write_vectors() {
     case("nobody goes back from a state whose version is a text", Some(&one), version, start, "refused");
     let position = raw(&|event| event["seq"] = json!(0));
     case("nobody goes back from what is no event", Some(&one), position, start, "refused");
+    let below = raw(&|event| event["number"] = json!(-2));
+    case("nobody goes back from a state with a number below 0", Some(&one), below, start, "refused");
+    let text = raw(&|event| event["number"] = json!("3"));
+    case("a number that is a text is a fault, and the state before it is taken", Some(&one), text, start, "taken");
+    let device = raw(&|event| event["time"]["device"] = json!(Sha256Hash::of(b"another")));
+    case("nobody goes back from an event without a right time", Some(&one), device, start, "refused");
+    let bare = raw(&|event| drop(event.as_object_mut().unwrap().remove("v")));
+    case("a state without `v` is a fault, and the state before it is taken", Some(&one), bare, start, "taken");
+    let mut odd = two.entries.clone();
+    odd.entries.get_mut(&entry("a").work).unwrap().more.insert("other".into(), json!(-1));
+    let odd = w.forge(1, &two, &odd, |_| ());
+    case("a part with a number below 0, and the state before it is taken", Some(&one), odd, start, "taken");
+
+    // Two branches that each resolve the same contradiction: 2 and its branch, both as 3.
+    let here = w.join(&two, &[&branch], &["a", "b", "c", "x"]);
+    let there = w.join(&branch, &[&two], &["a", "b", "c", "x"]);
+    let there = w.publish(1, Some(&there), &["a", "b", "c", "x"]);
+    case("two resolutions, and the other one goes on", Some(&here), there.id, start, "contradiction");
+    let on = w.publish(1, Some(&here), &["a", "b", "c", "x"]);
+    let on = w.publish(1, Some(&on), &["a", "b", "c", "x"]);
+    case("two resolutions, and the first one overtakes again", Some(&there), on.id, start, "contradiction");
+    case("two resolutions, seen from before both", Some(&two), on.id, start, "taken");
+    case("two resolutions, the other one is known and the own one goes on", Some(&here), on.id, start, "contradiction");
+    let both = w.join(&on, &[&there], &["a", "b", "c", "x"]);
+    case("a resolution of two resolutions, seen from the one", Some(&on), both.id, start, "taken");
+    case("a resolution of two resolutions, seen from the other", Some(&there), both.id, start, "taken");
+    let after = w.publish(1, Some(&both), &["a", "b", "c", "x"]);
+    case("after two resolutions were resolved, the end of one is settled", Some(&after), there.id, start, "behind");
+
+    // What both branches lead to is no entry from a branch, though a faulty state names them.
+    let fork = [w.publish(1, Some(&two), &["a", "b", "c", "p"]), w.publish(1, Some(&two), &["a", "b", "c", "q"])];
+    let ends = vec![fork[0].id, fork[1].id];
+    let lost = w.forge(1, &fork[0], &fork[0].entries, |s| s.resumes = Some(ends.clone()));
+    case("a bad resolution, and the reader goes on to where the branches part", Some(&one), lost, start, "taken");
+    let wrong = w.forge(1, &fork[0], &fork[0].entries, |s| (s.number, s.resumes) = (9, Some(ends.clone())));
+    case("a resolution with a wrong number, seen from before the branches part", Some(&one), wrong, start, "taken");
+
     let mut later = same.clone();
     let right = &mut later.entries.get_mut(&entry("a").work).unwrap().rights[0];
     (right.status, right.since) = ("unknown".into(), Some(9));
@@ -1201,6 +1238,12 @@ fn write_vectors() {
             "the newest state is void, and a reader comes new"
             | "the newest state is void, and the reader is behind"
             | "two planned changes contradict each other, and a reader comes new" => case["takes"] = json!(three.id),
+            "a number that is a text is a fault, and the state before it is taken"
+            | "a state without `v` is a fault, and the state before it is taken"
+            | "a part with a number below 0, and the state before it is taken"
+            | "a bad resolution, and the reader goes on to where the branches part"
+            | "a resolution with a wrong number, seen from before the branches part" => case["takes"] = json!(two.id),
+            "two resolutions, the other one is known and the own one goes on" => case["others"] = json!([there.id]),
             "a bad resolution, and a reader comes new" => case["takes"] = json!(two.id),
             "a branch that is not named, and nobody has its entries" => case["others"] = json!([branch.id, empty.id]),
             _ => {}

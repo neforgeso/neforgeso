@@ -229,6 +229,49 @@ fn a_restored_backup_is_joined() {
     assert_eq!(keeper.publish().unwrap(), (5, 6));
 }
 
+/// Both the library and its backup join the same two versions. Neither overtakes the other, until the keeper joins these too.
+#[test]
+fn two_resolutions_do_not_overtake_each_other() {
+    let place = Place::new();
+    let (keeper, _) = place.kept("keeper", &["Faust"]);
+    copy_all(&place.0.join("keeper"), &place.0.join("backup"));
+    copy_all(&place.0.join("keeper-keys"), &place.0.join("backup-keys"));
+    let backup = place.library("backup");
+    let (one, two) = (place.dir("one"), place.dir("two"));
+    for (library, work, stick) in [(&keeper, "Emma", &one), (&backup, "Hamlet", &two)] {
+        place.add(library, work);
+        library.publish().unwrap();
+        library.copy(stick).unwrap();
+    }
+    assert!(matches!(follow(&keeper, &two).became, Became::Contradiction { .. }));
+    assert!(matches!(follow(&backup, &one).became, Became::Contradiction { .. }));
+    for (library, stick) in [(&keeper, &one), (&backup, &two)] {
+        assert_eq!(library.resolve().unwrap().works, 3);
+        library.copy(stick).unwrap();
+    }
+    let school = place.library("school");
+    follow_new(&school, &one);
+    // The other side has the higher number now, and all works.
+    place.add(&backup, "Iliad");
+    backup.publish().unwrap();
+    backup.copy(&two).unwrap();
+    for _ in 0..2 {
+        let report = follow(&school, &two);
+        assert!(matches!(report.became, Became::Contradiction { .. }), "{:?}", report.became);
+        assert_eq!(report.state.unwrap().0, 3);
+    }
+    assert!(school.list().unwrap().0[0].contradiction);
+
+    assert!(matches!(follow(&keeper, &two).became, Became::Contradiction { .. }));
+    assert_eq!(keeper.resolve().unwrap().number, 5);
+    keeper.copy(&one).unwrap();
+    for library in [&school, &backup] {
+        assert!(matches!(follow(library, &one).became, Became::Newer(_)));
+        assert!(!library.list().unwrap().0[0].contradiction);
+        assert_eq!(follow(library, &two).became, Became::Behind);
+    }
+}
+
 /// Signs states as another program might, with the keeper's key, and names the newest on a stick.
 struct Foreign {
     key: HybridKeys,

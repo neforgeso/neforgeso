@@ -299,5 +299,8 @@ fn fetch<T: serde::de::DeserializeOwned>(
     if canonicalize(&bytes).map_err(|e| ContentError::Unreadable(what, e.to_string()))? != bytes {
         return Err(ContentError::Unreadable(what, "it is not in canonical form".into()));
     }
+    if !crate::list::whole_numbers_in(&bytes) {
+        return Err(ContentError::Unreadable(what, "a number is below 0".into()));
+    }
     serde_json::from_slice(&bytes).map_err(|e| ContentError::Unreadable(what, e.to_string()))
 }
