@@ -95,17 +95,11 @@ impl Folder {
     pub fn tidy(&self) -> Result<()> {
         self.bytes.remove_unfinished()?;
         self.signed.remove_unfinished()?;
+        for name in ["bytes", "signed"] {
+            remove_begun(&self.root.join(name).join("sha256"), &["incoming-"])?;
+        }
         for list in self.lists()? {
-            let folder = self.root.join("lists").join(list.hex());
-            let error = |e| StoreError::Io(folder.clone(), e);
-            for file in fs::read_dir(&folder).map_err(error)? {
-                let file = file.map_err(error)?;
-                let name = file.file_name();
-                let ours = ["state.partial-", "keys.partial-"].iter().any(|b| name.to_string_lossy().starts_with(b));
-                if ours && file.file_type().map_err(error)?.is_file() {
-                    fs::remove_file(file.path()).map_err(error)?;
-                }
-            }
+            remove_begun(&self.root.join("lists").join(list.hex()), &["state.partial-", "keys.partial-"])?;
         }
         Ok(())
     }
@@ -325,6 +319,26 @@ fn no_stubs(root: &Path) -> Result<()> {
                 if ours && stub(&entry.path()) {
                     remove(entry.path())?;
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Removes the files in a folder whose names begin so. On a stick, macOS keeps what it notes about a file in a second one,
+/// with `._` before the name, and when a copy breaks off, that one can stay behind alone.
+fn remove_begun(folder: &Path, begins: &[&str]) -> Result<()> {
+    let error = |e| StoreError::Io(folder.to_owned(), e);
+    for file in fs::read_dir(folder).map_err(error)? {
+        let file = file.map_err(error)?;
+        let name = file.file_name();
+        let name = name.to_string_lossy();
+        let name = name.strip_prefix("._").unwrap_or(&name);
+        if begins.iter().any(|begin| name.starts_with(begin)) && file.file_type().map_err(error)?.is_file() {
+            match fs::remove_file(file.path()) {
+                // The second file goes with the first.
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(error(e)),
+                _ => {}
             }
         }
     }

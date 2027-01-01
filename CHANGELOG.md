@@ -24,6 +24,7 @@ What changes from release to release, newest first. The format follows
   - An interrupted copy, a damaged one, a contradiction or another damaged catalogue no longer keep the rest from being copied and mended.
   - The profile for books in EPUB is stricter: every program has to find the same files in the archive and the same text in a chapter, whether it reads XML or HTML, and style sheets are read as browsers do. Several ways to load something from elsewhere went unnoticed before.
 - A stick with FAT that was pulled out in the middle of `nefo copy` could end up with an empty file where a folder belongs, and no later copy could finish it. `nefo copy` mends that now, and `nefo check` no longer calls a copy without any catalogue in order.
+- On a stick with exFAT or FAT, macOS keeps a second file (`._…`) beside each. Those of a half-written file could stay behind when a copy broke off. The next `nefo copy` removes them.
 - After a review of the reading page, before any release:
   - Books that break the profile are no longer shown by `nefo serve`, only handed out to be saved, as a copy from somebody else may bring books nobody checked.
   - A small book that unpacks to a large file no longer takes its size in memory again for every answer.

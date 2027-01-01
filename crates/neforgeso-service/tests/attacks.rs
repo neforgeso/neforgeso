@@ -467,9 +467,13 @@ mod prepared_sticks {
         let bystander = list_file(&stick, list, "notes.partial-draft.txt");
         fs::write(&bystander, "mine").unwrap();
         fs::write(list_file(&stick, list, "state.partial-12ab"), "half").unwrap();
+        // What macOS keeps beside a file on a stick, left behind alone.
+        let second = [list_file(&stick, list, "._keys.partial-12ab"), v0(&stick).join("bytes/sha256/._incoming-12ab")];
+        second.iter().for_each(|path| fs::write(path, "half").unwrap());
         only(keeper.copy(&stick).unwrap());
         assert_eq!(fs::read(&victim).unwrap(), b"three years of notes");
         assert!(bystander.exists() && !list_file(&stick, list, "state.partial-12ab").exists());
+        assert!(!second.iter().any(|path| path.exists()));
         assert_eq!(keeper.check(Some(&stick)).unwrap().0[0].wrong, None);
     }
 
