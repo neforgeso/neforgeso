@@ -16,6 +16,15 @@ const OPF: &str = "http://www.idpf.org/2007/opf";
 const DC: &str = "http://purl.org/dc/elements/1.1/";
 const MODIFIED: &str = "date of its last change (`dcterms:modified`)";
 
+/// Whether this has the form of a language (BCP 47). No language has more than three letters, so `german` is none.
+pub(crate) fn is_language(text: &str) -> bool {
+    let mut parts = text.split('-');
+    let first = parts.next().unwrap_or_default();
+    let named = (2..=3).contains(&first.len()) && first.bytes().all(|c| c.is_ascii_alphabetic());
+    let own = ["x", "i"].iter().any(|one| first.eq_ignore_ascii_case(one)) && text.len() > 2;
+    (named || own) && parts.all(|one| (1..=8).contains(&one.len()) && one.bytes().all(|c| c.is_ascii_alphanumeric()))
+}
+
 /// How a file is looked at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -277,6 +286,10 @@ pub(crate) fn read(files: &Files, report: &mut Report) -> Option<Package> {
             if name == MODIFIED && !is_date(text.trim()) {
                 let what = format!("the {MODIFIED} is {:?}, not like 2026-01-31T12:00:00Z", text.trim());
                 report.refuse(Rule::Package, &root, line(end.span.start), what);
+            }
+            if name == "language" && !is_language(text.trim()) {
+                let what = format!("{:?} is no language, like `en`", text.trim());
+                report.hint(Rule::Package, &root, line(end.span.start), what);
             }
             if name == "identifier" {
                 ids.insert(id);

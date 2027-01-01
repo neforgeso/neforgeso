@@ -127,6 +127,34 @@ fn places_are_named_with_their_lines() {
 }
 
 #[test]
+fn hints_refuse_nothing() {
+    let hint = |file: &str, from: &str, to: &str| {
+        let report = changed(file, from, to);
+        assert_eq!(report.refused, [], "{to}");
+        report.hints.iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    let mark = |body: &str| hint("one b.xhtml", "<!-- MARK -->", body);
+    assert_eq!(
+        mark("<p id=\"start\"/>"),
+        ["OPS/text/one b.xhtml, line 7: the id \"start\" is there more than once (rule 4)"]
+    );
+    assert_eq!(mark("<a id=\"b\" name=\"b\">x</a>"), [""; 0]);
+    for (language, hints) in
+        [("de", 0), ("en-GB", 0), ("sr-Latn-RS", 0), ("x-elvish", 0), ("german", 1), ("x", 1), ("de_DE", 1), ("de-", 1)]
+    {
+        assert_eq!(mark(&format!("<p lang=\"{language}\">x</p>")).len(), hints, "{language}");
+        let said = format!("<dc:language>{language}</dc:language>");
+        assert_eq!(hint("book.opf", "<dc:language>de</dc:language>", &said).len(), hints, "{language}");
+    }
+    assert_eq!(mark("<p lang=\"\" xml:lang=\"\">x</p>"), [""; 0]);
+    let mut book = good();
+    let nav = &mut book.iter_mut().find(|(name, _)| name.ends_with("nav.xhtml")).unwrap().1;
+    *nav = nav.replace("<ol><li>", "<p>").replace("</li></ol>", "</p>");
+    let report = check(&pack(&book));
+    assert_eq!((report.refused.len(), report.hints.len()), (0, 1));
+}
+
+#[test]
 fn the_archive() {
     let archive = |change: fn(&mut Book)| {
         let mut book = good();

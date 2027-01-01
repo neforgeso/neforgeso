@@ -37,7 +37,11 @@ It does not protect readers by itself. A program that shows books has to check t
    - `svg` and `math` in their own namespaces, everything else in that of what is around it, or with a prefix.
 
 A book may have up to 256 MiB, 1 GiB unpacked, and 20,000 files; a document up to 64 MiB, a style sheet up to 16 MiB, and the name of a namespace up to 256 bytes.
-Pictures without a description (`alt`) and links to a place that is not in the file are only hints.
+Some things are only hints, and a book with them is taken all the same: a picture without a description (`alt`), a link to a place that is not in the file, a place named twice,
+a language that is none (`german` instead of `de`), and a table of contents that is no list.
+
+**Let [EPUBCheck](https://www.w3.org/publishing/epubcheck/) look at a book, too**, before it goes into a catalogue. It knows all of EPUB 3.3; this check knows what a book needs to be read
+without a network and without programs. Neither replaces the other.
 
 ## If a book is refused
 
@@ -60,7 +64,7 @@ On 2027-01-01 the same 105 books were compared with EPUBCheck 5.3.0. The two ask
 | keep the profile | 79 | 1, with an empty `<title>` |
 | refused by the profile | 22: scripts, obfuscated fonts, pages without XHTML, files the package does not list and others | 3 |
 
-Of 24 small books with one fault each, EPUBCheck found errors in 23; the profile refuses 4 of these. It does not notice, for example, unknown elements, a place named twice, a language that is none, a table of contents without a list, or a broken style sheet.
+Of 24 small books with one fault each, EPUBCheck found errors in 23; the profile refuses 4 of these. Three more are hints since then: a place named twice, a language that is none, a table of contents that is no list. It does not notice, for example, unknown elements or a broken style sheet.
 
 - **OPEN:** books from publishers and other programs than Project Gutenberg's have not been tried.
 - **OPEN:** picture books whose pages are pictures or SVG instead of XHTML are refused by rule 4.

@@ -13,7 +13,7 @@ use kernoid_markup::xml::{Event, Tag, Text};
 use crate::{
     Files, Report, Rule,
     css::{self, Found},
-    package::{Kind, OPS, Package},
+    package::{Kind, OPS, Package, is_language},
     xml,
 };
 
@@ -172,6 +172,10 @@ struct Document<'a> {
     /// Whether there was one, and whether something was in it.
     has_contents: bool,
     has_entries: bool,
+    /// Whether it has a list, as EPUB wants it.
+    has_list: bool,
+    /// The ids so far.
+    ids: BTreeSet<String>,
 }
 
 pub(crate) fn check(files: &Files, package: &Package, report: &mut Report) {
@@ -263,6 +267,8 @@ impl<'a> Checker<'a> {
             contents: None,
             has_contents: false,
             has_entries: false,
+            has_list: false,
+            ids: BTreeSet::new(),
         };
         self.ids.insert(file, BTreeSet::new());
         // Taken out for the time of reading, as the closure needs the rest of `self`.
@@ -273,7 +279,13 @@ impl<'a> Checker<'a> {
             std::mem::swap(self.report, report);
         });
         *self.report = report;
-        if self.package.nav.as_deref() == Some(file) && !document.has_entries {
+        if self.package.nav.as_deref() != Some(file) {
+            return;
+        }
+        if document.has_entries && !document.has_list {
+            self.report.hint(Rule::Package, file, None, "the table of contents is no list (`<ol>`)");
+        }
+        if !document.has_entries {
             let what = if document.has_contents {
                 "the table of contents has no entry"
             } else {
@@ -308,6 +320,12 @@ impl<'a> Checker<'a> {
                 self.element(document, tag, &name, foreign, at);
                 let ids = tag.attributes.iter().filter(|one| one.local.eq_ignore_ascii_case("id"));
                 let ids: Vec<String> = ids.map(|one| one.value.clone()).collect();
+                for id in &ids {
+                    // `places` has counted it already.
+                    if self.places <= MAX_PLACES && !document.ids.insert(id.clone()) {
+                        self.report.hint(Rule::Order, file, at, format!("the id {id:?} is there more than once"));
+                    }
+                }
                 let uses = name == "use" && !foreign;
                 if uses {
                     self.has_use(document, &ids);
@@ -317,6 +335,7 @@ impl<'a> Checker<'a> {
                         document.has_contents = true;
                         document.contents = (!empty).then_some(document.open.len());
                     }
+                    document.has_list |= name == "ol" && document.contents.is_some();
                     document.has_entries |=
                         name == "a" && document.contents.is_some() && attribute(tag, "href").is_some();
                 }
@@ -442,6 +461,10 @@ impl<'a> Checker<'a> {
                 "style" if bare => self.style_attribute(document, tag, attribute.name, value, line),
                 "id" => self.place(file, value),
                 "name" if name == "a" => self.place(file, value),
+                // Empty, it says that nobody knows.
+                "lang" if !foreign && !value.is_empty() && !is_language(value) => {
+                    self.report.hint(Rule::Package, file, line, format!("{value:?} is no language, like `en`"));
+                }
                 // Whatever it says, no program knows it.
                 _ if foreign => {}
                 "href" => {
