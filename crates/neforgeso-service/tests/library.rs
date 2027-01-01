@@ -251,6 +251,12 @@ fn books_keep_the_profile() {
     assert_eq!(books[0].1.hints.len(), 1, "a picture without a description");
     assert_eq!(library.publish().unwrap(), (1, 1));
     assert_eq!(fs::read(&good).unwrap(), before);
+
+    // Refused by its size alone, before it is read.
+    let large = place.file("large.epub", &epub("<img src=\"#\" alt=\"\"/>"));
+    fs::OpenOptions::new().write(true).open(&large).unwrap().set_len((256 << 20) + 1).unwrap();
+    let Err(why) = library.add(&[large], &details("B")) else { panic!() };
+    assert_eq!(why.to_string(), "large.epub has 257 MiB; a book may have 256");
 }
 
 #[test]

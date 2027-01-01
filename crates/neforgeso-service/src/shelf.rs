@@ -121,8 +121,10 @@ impl Shelf {
             let found = open.remove(at);
             open.push(found);
         } else {
-            if file.size > neforgeso_epub::MAX_BOOK as u64 {
-                return Err(Unreadable::Broken("the book is too large to be shown".into()));
+            let most = neforgeso_epub::MAX_BOOK as u64;
+            if file.size > most {
+                let why = format!("the book is larger than {} MiB and is not shown", most >> 20);
+                return Err(Unreadable::Broken(why));
             }
             let bytes = self.library.folder.small(&file.sha256, file.size)?.ok_or(Unreadable::Missing)?;
             let book = Book::open(&bytes, EXIT).map_err(|report| {

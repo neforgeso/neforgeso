@@ -7,7 +7,8 @@ nav_order: 4
 
 `nefo serve` opens the library in the browser, by default at `http://127.0.0.1:18742/`, until Ctrl-C ends it. It shows all works of every catalogue on the device, with a
 search by title, author and language; for each work what the catalogues say about its rights and where they come from; and it lets you read. Books in EPUB come chapter by
-chapter with their table of contents, texts in Markdown up to 1 MiB as a formatted page, other texts as they are, and everything else can be saved. Taking works in and publishing stay with the commands. `nefo serve` writes nothing
+chapter with their table of contents, texts in Markdown up to 1 MiB as a formatted page, other texts as they are, and everything else can be saved. Taking works in and publishing stay with the commands. A book is unpacked in memory, up to 1 GiB of it; the last three stay there, or fewer if they are large. Books beyond
+[the limits](epub.md#the-rules) can only be saved. `nefo serve` writes nothing
 and needs no key, so other commands work meanwhile.
 
 `--port` takes another port (0: any that is free), `--no-browser` only prints the address.

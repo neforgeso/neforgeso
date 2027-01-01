@@ -424,7 +424,8 @@ impl Library {
         for (name, (path, media)) in &named {
             if *media == EPUB {
                 let size = fs::metadata(path).with_context(|| format!("{} cannot be read", path.display()))?.len();
-                ensure!(size <= neforgeso_epub::MAX_BOOK as u64, "{name} is too large to be checked");
+                let most = neforgeso_epub::MAX_BOOK as u64;
+                ensure!(size <= most, "{name} has {} MiB; a book may have {}", size.div_ceil(1 << 20), most >> 20);
                 let bytes = fs::read(path).with_context(|| format!("{} cannot be read", path.display()))?;
                 books.insert(name.clone(), (Sha256Hash::of(&bytes), neforgeso_epub::check(&bytes)));
             }
