@@ -72,7 +72,7 @@ impl Refused {
     }
 
     /// Whether the content breaks a rule. Damaged or missing bytes do not: nobody goes back to an older state for them.
-    fn breaks_a_rule(&self) -> bool {
+    pub fn breaks_a_rule(&self) -> bool {
         matches!(self, Refused::Content(_, why) if !matches!(why, ContentError::Missing(_) | ContentError::Damaged(..)))
     }
 }

@@ -6,7 +6,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use kernoid_core::Sha256Hash;
+use kernoid_crypt::pq::HybridKeys;
+use neforgeso_core::{
+    DOMAIN,
+    follow::{Head, taken as state_of},
+    keys::Keys,
+    list,
+};
 use neforgeso_service::{Added, Became, Condition, Details, Library, Secrets};
+use neforgeso_store::Folder;
 
 mod common;
 use common::*;
@@ -218,6 +227,109 @@ fn a_restored_backup_is_joined() {
     }
     place.add(&keeper, "Iliad");
     assert_eq!(keeper.publish().unwrap(), (5, 6));
+}
+
+/// Signs states as another program might, with the keeper's key, and names the newest on a stick.
+struct Foreign {
+    key: HybridKeys,
+    stick: Folder,
+    list: Sha256Hash,
+}
+
+impl Foreign {
+    fn new(place: &Place, stick: &Path) -> Self {
+        let seed = fs::read(&files(&place.0.join("keeper-keys"), 0)[0]).unwrap();
+        let stick = Folder::open(stick).unwrap();
+        let list = stick.lists().unwrap()[0];
+        Foreign { key: HybridKeys::from_seed(DOMAIN, seed.try_into().unwrap()), stick, list }
+    }
+
+    fn head(&self) -> Head {
+        state_of(&self.stick, &self.stick.state(&self.list).unwrap().unwrap()).unwrap()
+    }
+
+    /// The state after `head`, which joins `others`, with the works of both `head` and `with`, but not `without`.
+    fn sign(&self, head: &Head, others: &[&Head], with: &Head, without: &str) -> Head {
+        let (founding, _, keys) = Keys::read(&self.stick, &self.list, &[], &Default::default()).unwrap();
+        let others: Vec<_> = others.iter().map(|other| (other.id, other.state.number)).collect();
+        let mut entries = head.entries.clone();
+        entries.entries.extend(with.entries.entries.clone());
+        entries.entries.retain(|_, entry| entry.title != without);
+        let time = head.signed.event().time.wall_ms;
+        let published = list::publish(&self.key, &keys, &founding, Some(head), &others, entries, time);
+        for bytes in published.parts.parts.iter().chain([&published.parts.index]) {
+            self.stick.put_bytes(bytes).unwrap();
+        }
+        self.stick.put_signed(&published.signed).unwrap();
+        self.stick.set_state(&self.list, Some(&published.head.id)).unwrap();
+        published.head
+    }
+}
+
+/// A state that lost a work was refused. It counts all the same: another one in its place is a contradiction, and only one
+/// that goes on from it repairs it.
+#[test]
+fn a_refused_state_is_not_forgotten() {
+    let place = Place::new();
+    let (keeper, _) = place.kept("keeper", &["Faust", "Emma"]);
+    let (one, two) = (place.dir("one"), place.dir("two"));
+    keeper.copy(&one).unwrap();
+    let school = place.library("school");
+    follow_new(&school, &one);
+    let foreign = Foreign::new(&place, &one);
+    let head = foreign.head();
+    foreign.sign(&head, &[], &head, "Emma");
+    for _ in 0..2 {
+        let report = follow(&school, &one);
+        assert!(matches!(report.became, Became::Refused(_)), "{:?}", report.became);
+        assert!(school.list().unwrap().0[0].contradiction);
+    }
+
+    // The keeper knows nothing of it and signs another state with the same number.
+    place.add(&keeper, "Iliad");
+    keeper.publish().unwrap();
+    keeper.copy(&two).unwrap();
+    assert!(matches!(follow(&school, &two).became, Became::Contradiction { .. }));
+    assert_eq!(school.list().unwrap().0[0].entries.len(), 2);
+
+    // The keeper learns of it and joins both.
+    assert!(matches!(follow(&keeper, &one).became, Became::Contradiction { .. }));
+    assert_eq!(keeper.resolve().unwrap().works, 3);
+    keeper.copy(&two).unwrap();
+    assert_eq!(follow(&school, &two).became, Became::Newer(Some(1)));
+    assert!(!school.list().unwrap().0[0].contradiction);
+}
+
+/// Whoever sees a state that joins two branches badly knows of the other branch from then on.
+#[test]
+fn a_bad_resolution_tells_of_the_other_branch() {
+    let place = Place::new();
+    let (keeper, _) = place.kept("keeper", &["Faust"]);
+    let (one, two) = (place.dir("one"), place.dir("two"));
+    keeper.copy(&one).unwrap();
+    let foreign = Foreign::new(&place, &one);
+    let head = foreign.head();
+    copy_all(&place.0.join("keeper"), &place.0.join("backup"));
+    copy_all(&place.0.join("keeper-keys"), &place.0.join("backup-keys"));
+    let backup = place.library("backup");
+    for (library, work, stick) in [(&keeper, "Emma", &one), (&backup, "Hamlet", &two)] {
+        place.add(library, work);
+        library.publish().unwrap();
+        library.copy(stick).unwrap();
+    }
+    let school = place.library("school");
+    follow_new(&school, &one);
+    let (a, b) = (foreign.head(), Foreign::new(&place, &two).head());
+    assert_eq!((a.state.previous, b.state.previous), (head.id, head.id));
+    copy_all(&two.join("neforgeso/v0/signed"), &one.join("neforgeso/v0/signed"));
+    copy_all(&two.join("neforgeso/v0/bytes"), &one.join("neforgeso/v0/bytes"));
+    foreign.sign(&a, &[&b], &b, "Hamlet");
+
+    assert!(matches!(follow(&school, &one).became, Became::Refused(_)));
+    let listed = school.list().unwrap().0.remove(0);
+    let disputed: Vec<_> = listed.entries.iter().filter(|entry| listed.disputed.contains(&entry.work)).collect();
+    assert_eq!((listed.contradiction, disputed.len()), (true, 1));
+    assert_eq!(disputed[0].title, "Emma");
 }
 
 /// Whoever still stands before the two versions takes neither of them from a stick that names both.

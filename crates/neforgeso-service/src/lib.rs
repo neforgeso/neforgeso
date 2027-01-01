@@ -44,7 +44,7 @@ pub use secrets::Secrets;
 pub use shelf::{EXIT, Shelf, Unreadable};
 pub use transfer::{Became, Report, Work, Works};
 use transfer::{
-    Relation, Target, condition, keep_branches, keep_changes, keys_in, led_to, relation, relations, transfer,
+    Relation, Target, condition, joined, keep_branches, keep_changes, keys_in, led_to, relation, relations, transfer,
 };
 
 /// The largest of the device's own files that is read.
@@ -278,11 +278,20 @@ impl Library {
         disputed
     }
 
-    /// Learns of branches that a copy names: each is only a hint, and counts if it contradicts the own state.
+    /// Learns of branches that a copy names: each is only a hint, and counts if it contradicts the own state. Its newest
+    /// state is kept as well if it was refused because it breaks a rule. Whoever forgot it would take another one in its
+    /// place, and part from those who saw no fault in it.
     fn hear_of_branches(&self, copy: &Folder, list: &Sha256Hash) -> Result<()> {
         let known = self.known(list)?;
         let own = led_to(&self.folder, list);
-        let named = BTreeSet::from_iter(copy.branches(list));
+        let mut named = BTreeSet::from_iter(copy.branches(list));
+        if let Ok(Some(tip)) = copy.state(list)
+            && relation(copy, &self.folder, list, &tip, &known, now_ms()) == Relation::Faulty
+        {
+            keep_branches(copy, &self.folder, list, &[tip], &known)?;
+            self.remember([Contradiction { list: *list, other: tip, shared: self.folder.state(list)? }])?;
+            named.extend(joined(copy, &tip));
+        }
         let named: Vec<Sha256Hash> = named.into_iter().filter(|other| !own.contains(other)).collect();
         let found = relations(copy, &self.folder, list, &named, &known, now_ms());
         let found: Vec<Contradiction> = (named.into_iter().zip(found))
@@ -769,7 +778,8 @@ impl Library {
         self.note_tip(list, &mut known);
         self.set_known(list, known.clone())?;
         let (mut report, keys) = transfer(copy, &self.folder, list, Target::Own, &others, &known, now_ms())?;
-        if let Some(first) = open.first()
+        let tip = copy.state(list)?;
+        if let Some(first) = open.iter().find(|one| Some(one.other) != tip)
             && !matches!(report.became, Became::Newer(_) | Became::Contradiction { .. })
         {
             if let Became::Refused(why) = report.became {

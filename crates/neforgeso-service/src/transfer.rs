@@ -201,6 +201,9 @@ pub(crate) enum Relation {
     Contradict(Option<Sha256Hash>),
     /// They do not, or no more.
     Agree,
+    /// The branch goes on from the own state, but breaks a rule. It counts all the same: until a state repairs it, the list
+    /// stands still (protocol, 4.3).
+    Faulty,
     /// It cannot be told, because something is missing or damaged.
     Unclear,
 }
@@ -239,6 +242,7 @@ pub(crate) fn relations(
             Ok(_) => Relation::Agree,
             // A state that does not count contradicts nothing.
             Err(why) if why.in_the_chain() => Relation::Agree,
+            Err(why) if why.breaks_a_rule() => Relation::Faulty,
             Err(_) => Relation::Unclear,
         })))
     };
@@ -276,6 +280,11 @@ pub(crate) fn keep_branches(
         }
     }
     Ok(())
+}
+
+/// The ends of the branches that a state says it joins.
+pub(crate) fn joined(folder: &Folder, state: &Sha256Hash) -> Vec<Sha256Hash> {
+    object::<State>(folder, state).ok().and_then(|(_, state)| state.resumes).unwrap_or_default()
 }
 
 /// The ids of all states this folder has of a list, from its newest one on; none if they cannot be read.

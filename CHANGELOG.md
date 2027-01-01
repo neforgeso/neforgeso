@@ -25,6 +25,7 @@ What changes from release to release, newest first. The format follows
   - A damaged copy that is newer than the library is not set back, also if one of its older states is missing.
   - One faulty state no longer shuts out everybody who comes new: the newest good one before it is taken, and `nefo` says so. A fault in the chain of states no longer ends a list for ever.
   - Many branches of a catalogue on one stick made every command slow, for ever and the more so the longer its history: what they share is read and checked once now.
+  - A state that was refused because it breaks a rule is kept, and the list stands still until the keeper repairs it. `nefo` forgot it and took another state in its place, unlike those who had seen no fault in it.
   - `"in": "pt"` in the rights of a work counted as cleared, and `null` passed where a member may be missing.
 
 - After an independent review of the first program, before any release:
