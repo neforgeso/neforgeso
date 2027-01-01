@@ -25,7 +25,7 @@ It does not protect readers by itself. A program that shows books has to check t
 4. **Order.** Every chapter is in the order of reading (`spine`), and only chapters in XHTML are. Every link inside the book leads to a chapter, picture, sound or font of it,
    never to the package or `toc.ncx`, and what is loaded as a style sheet is one.
 5. **Nothing runs.** No scripts and no attributes such as `onclick`, no forms, no `iframe`, `object`, `embed`, `canvas`, `video` or `base`, no links with `javascript:` or `data:`, no
-   automatic forwarding, no `<?xml-stylesheet?>`.
+   automatic forwarding, no `<?xml-stylesheet?>`. In an SVG, no `<use>` shows something with another `<use>` in it: a few lines of that keep a browser busy for ever.
 6. **Nothing from elsewhere.** No picture, sound, style sheet or font is loaded from a server, and CSS does not put together the address of one, as with `image-set(var(--x))`. A sound is a file of the book, not
    written into an address (`data:`), and an MP4 names no other file its sound is in.
    Links to follow by hand may lead anywhere, and `<link>` may say where something is, but only with words that load nothing, such as `license`.

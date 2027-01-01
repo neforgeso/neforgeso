@@ -118,6 +118,17 @@ struct Target<'a> {
     fragment: String,
 }
 
+/// Where `<use>` stands. Within what another one shows, it would make more and more of it, until no browser is done.
+#[derive(Default)]
+struct Shown<'a> {
+    /// What each one shows.
+    uses: Vec<Target<'a>>,
+    /// The places, by file, that have one in them. Every file that has any is there.
+    places: BTreeMap<&'a str, BTreeSet<String>>,
+    /// The memory all this takes, about.
+    size: usize,
+}
+
 struct Checker<'a> {
     files: &'a Files,
     package: &'a Package,
@@ -126,6 +137,7 @@ struct Checker<'a> {
     ids: BTreeMap<&'a str, BTreeSet<String>>,
     /// The memory the two take, about.
     places: usize,
+    shown: Shown<'a>,
 }
 
 /// An element that is open.
@@ -134,6 +146,9 @@ struct Open {
     inside: &'static str,
     /// Whether HTML may read its content as mere text.
     text: bool,
+    ids: Vec<String>,
+    /// Whether a `<use>` in it has been noted.
+    uses: bool,
 }
 
 /// A `<style>` that is being read.
@@ -160,7 +175,15 @@ struct Document<'a> {
 }
 
 pub(crate) fn check(files: &Files, package: &Package, report: &mut Report) {
-    let mut checker = Checker { files, package, report, targets: Vec::new(), ids: BTreeMap::new(), places: 0 };
+    let mut checker = Checker {
+        files,
+        package,
+        report,
+        targets: Vec::new(),
+        ids: BTreeMap::new(),
+        places: 0,
+        shown: Shown::default(),
+    };
     for (file, kind) in &package.files {
         match kind {
             Kind::Chapter | Kind::Svg | Kind::Overlay => checker.document(file, *kind),
@@ -174,6 +197,7 @@ pub(crate) fn check(files: &Files, package: &Package, report: &mut Report) {
             Kind::Media | Kind::Ncx => {}
         }
     }
+    checker.nested();
     if checker.places > MAX_PLACES {
         checker.report.hint(Rule::Order, "", None, "too many links and places to see whether every one is there");
         return;
@@ -282,6 +306,12 @@ impl<'a> Checker<'a> {
                     }
                 }
                 self.element(document, tag, &name, foreign, at);
+                let ids = tag.attributes.iter().filter(|one| one.local.eq_ignore_ascii_case("id"));
+                let ids: Vec<String> = ids.map(|one| one.value.clone()).collect();
+                let uses = name == "use" && !foreign;
+                if uses {
+                    self.has_use(document, &ids);
+                }
                 if tag.namespace == XHTML {
                     if name == "nav" && document.contents.is_none() && names_contents(tag) {
                         document.has_contents = true;
@@ -301,6 +331,8 @@ impl<'a> Checker<'a> {
                 document.open.push(Open {
                     inside: html_inside(namespace, &name, tag),
                     text: in_text || TEXT.contains(&name.as_str()),
+                    ids,
+                    uses,
                 });
             }
             Event::Text(text) => {
@@ -465,6 +497,37 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Notes a `<use>` with these ids for everything it stands in.
+    fn has_use(&mut self, document: &mut Document<'a>, ids: &[String]) {
+        let places = self.shown.places.entry(document.file).or_default();
+        let open = document.open.iter_mut().rev();
+        let around = open.map_while(|open| (!std::mem::replace(&mut open.uses, true)).then_some(&open.ids));
+        for id in ids.iter().chain(around.flatten()) {
+            self.shown.size += id.len() + 64;
+            if self.shown.size <= MAX_PLACES {
+                places.insert(id.clone());
+            }
+        }
+    }
+
+    /// Refuses every `<use>` that shows something with another one in it. Only when all files are read is that known.
+    fn nested(&mut self) {
+        let Shown { uses, places, size } = std::mem::take(&mut self.shown);
+        if size > MAX_PLACES {
+            return self.report.refuse(Rule::Passive, "", None, "too many `<use>` to see what they show");
+        }
+        for Target { from, line, to, fragment } in uses {
+            let nested = places.get(to).is_some_and(|ids| {
+                // The whole file, or a place named in another way than by its id.
+                fragment.is_empty() || fragment.contains('(') || ids.contains(&fragment)
+            });
+            if nested {
+                let what = "a `<use>` that shows something with another `<use>` in it";
+                self.report.refuse(Rule::Passive, from, line, what);
+            }
+        }
+    }
+
     /// A place links can lead to.
     fn place(&mut self, file: &str, id: &str) {
         self.places += id.len() + 64;
@@ -573,6 +636,14 @@ impl<'a> Checker<'a> {
         };
         if !wrong.is_empty() {
             self.report.refuse(Rule::Files, file, line, format!("{:?} {wrong}", shown()));
+        }
+        if usage == Use::Part {
+            let fragment = url.split_once('#').map_or("", |(_, fragment)| fragment);
+            self.shown.size += fragment.len() + 64;
+            if self.shown.size <= MAX_PLACES {
+                let fragment = String::from_utf8_lossy(&percent::decode(fragment)).into_owned();
+                self.shown.uses.push(Target { from: file, line, to, fragment });
+            }
         }
         if let Some((_, fragment)) = url.split_once('#')
             && usage == Use::Link

@@ -536,6 +536,47 @@ fn pictures_that_are_pages() {
 }
 
 #[test]
+fn uses_that_show_others() {
+    let svg = |body: &str| changed("tree.svg", MARK, body);
+    let page = |body: &str| chapter(&format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{body}</svg>"));
+    for body in [
+        // Before and after it, by either attribute, by its own id, and in a circle.
+        "<g id=\"a\"><use href=\"#b\"/></g><rect id=\"b\"/><use href=\"#a\"/>",
+        "<use href=\"#a\"/><g id=\"a\"><g><use href=\"#b\"/></g></g><rect id=\"b\"/>",
+        "<use xmlns:x=\"http://www.w3.org/1999/xlink\" x:href=\"#a\"/><use id=\"a\" href=\"#b\"/><rect id=\"b\"/>",
+        "<g id=\"a\"><use href=\"#a\"/></g>",
+        "<symbol id=\"&#228; b\"><use href=\"#b\"/></symbol><rect id=\"b\"/><use href=\"#%C3%A4%20b\"/>",
+        // The second of two with one id, and one beside another that is in more elements.
+        "<g id=\"a\"/><g id=\"a\"><use href=\"#b\"/></g><rect id=\"b\"/><use href=\"#a\"/>",
+        "<g id=\"c\"><g id=\"a\"><use href=\"#b\"/></g><use href=\"#b\"/></g><rect id=\"b\"/><use href=\"#c\"/>",
+        "<g id=\"c\"><use href=\"#b\"/><g id=\"a\"><use href=\"#b\"/></g></g><rect id=\"b\"/><use href=\"#a\"/>",
+    ] {
+        refused(&svg(body), Rule::Passive, "another `<use>`", body);
+        refused(&page(body), Rule::Passive, "another `<use>`", body);
+    }
+    // In another file, whole or by another way to name a place.
+    for place in ["", "#a", "#xpointer(id('a'))"] {
+        let show = format!("<svg xmlns=\"http://www.w3.org/2000/svg\"><use href=\"../tree.svg{place}\"/></svg>");
+        let tree = "<g id=\"a\"><use href=\"#c\"/></g><rect id=\"c\"/>";
+        let book = edited(&[("tree.svg", MARK, &tree), ("one b.xhtml", MARK, &show)], &[]);
+        refused(&check(&book), Rule::Passive, "another `<use>`", place);
+    }
+    for body in [
+        "<symbol id=\"a\"><rect/></symbol><use href=\"#a\"/><use href=\"#a\" x=\"5\"/>",
+        "<g id=\"c\"><rect id=\"a\"/><use href=\"#a\"/></g><use href=\"#a\"/>",
+    ] {
+        kept(&svg(body), body);
+        kept(&page(body), body);
+    }
+    // Deep and many: every place is noted once.
+    let (open, shut) = ("<g id=\"a\">".repeat(100), "</g>".repeat(100));
+    let deep = format!("{open}{}{shut}", "<use href=\"#b\"/>".repeat(200_000));
+    let start = Instant::now();
+    refused(&svg(&(deep + "<use href=\"#a\"/>")), Rule::Passive, "another `<use>`", "deep and many");
+    assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
+}
+
+#[test]
 fn what_is_no_xml() {
     for body in ["<?1 x?>", "<?x \u{1}?>", "<?x+y?>", "<?x"] {
         refused(&chapter(body), Rule::Xml, "", body);
