@@ -310,13 +310,14 @@ A signed object of the kind `neforgeso_key`:
 **If several changes follow the same `after`:**
 
 1. Those that agree in `after`, `key`, `recovery` and `last` are one and the same, signed more than once. It is planned if one of them is. Each of their ids stands for it.
-2. **A change becomes final for a reader** when the reader has taken it and, 90 days later or more, gets the list again without having heard of another one that would beat it or contradict it. From then on, another one is shown, but not followed. For an
+2. **A change becomes final for a reader** once the reader has, without having heard of another one that would beat or contradict it, a state that is signed with the new key or a later one and dated at least 90 days after the day
+   the reader took the change. An older state proves nothing, however often it is seen: otherwise a thief who has only the recovery key could win with one old stick. An emergency that a planned change beats does not count as another one. From then on, another change is shown, but not followed. For an
    official list, a change that has stood in the log for 90 days without another one beside it is final for everybody.
 3. Otherwise a planned one beats every emergency. So whoever steals only one of the two keys is beaten by the keeper, who has both.
 4. Two planned ones, or two emergencies without a planned one, are a contradiction: the list stands still as in 4.4, and what stood before stays valid. A planned change ends the second case.
 
 **Why final?** Without the second rule, every old pair of keys would stay dangerous for ever: whoever found one years later could take the list over from where it was then, or bring it to a standstill. The price: whoever was cut off when a change came
-may follow another key than the rest. The software shows both changes then, and its operator can take the list in anew. Without a log, whoever reads a list for the first time has no memory and goes by rules 3 and 4 alone.
+may follow another key than the rest, and a thief who supplies a reader alone for 90 days, and signs new states all the while, still wins. If a list does not change any more, its last change of key never becomes final. The software shows both changes then, and its operator can take the list in anew. Without a log, whoever reads a list for the first time has no memory and goes by rules 3 and 4 alone.
 
 **After a change, the old key and the old recovery key MUST be destroyed** as soon as the change has reached the copies the keeper relies on.
 
@@ -923,7 +924,7 @@ A flood still makes a node slow. Then the asker goes to another holder, chosen a
 | an old state shown as the newest | the time in the witnesses' signatures | lists without a log |
 | a keeper who shows different people different lists | the chain of states, log and witnesses | three dishonest witnesses are enough for a while, until states are compared |
 | stolen key, or a stolen recovery key | a planned change with both keys beats all others; readers go back to the last valid state | whoever steals both can take the list over or bring it to a standstill; then a new one begins |
-| an old pair of keys, found years later | a change is final after 90 days | readers without a log who come new; so old keys have to be destroyed |
+| an old pair of keys, found years later | a change is final once the list went on for 90 days with it | readers without a log who come new; so old keys have to be destroyed |
 | a keeper who removes a book by a second branch or a very early `last` | every entry of all branches has to be there; what was covered stays covered; entries that are gone are shown | with both keys, entries can be left out; the works stay |
 | a keeper who raises `changed` all the time | once covered, always covered | whoever comes new has to ask the holders |
 | lost log, or one that refuses entries | pledges and repairs do not need it; `from` | official lists stand still until then |
@@ -964,7 +965,6 @@ exception is what security rests on: cryptographic primitives, TLS and Tor stay 
   - which faults a later state can repair, and which stay in the chain for ever (4.3);
   - what holds during a contradiction for entries the reader had already taken from one branch (4.4);
   - `resumes`: what follows if it names not all branches a reader knows, and whether an entry with a wrong `changed` is a reason to refuse (4.4). The first program does not follow such states yet;
-  - whether an old copy of a list, seen again after 90 days, makes a change of key final (4.5, rule 2);
   - which unknown or missing values make a reader refuse a state (2, 4.6).
 - **OPEN:** whether it helps or harms an operator before the law that nobody picks the single works on a shelf. Needs legal advice.
 - Somebody in danger suggests a work through a person of trust in a safe place, who becomes the sponsor. The protocol has no channel of its own for this, and promises no protection.

@@ -8,7 +8,7 @@ use kernoid_core::Sha256Hash;
 use neforgeso_core::keys::Keys;
 use serde::{Deserialize, Serialize};
 
-/// After this time a change of key is final (protocol, 4.5).
+/// A state dated this long after a change of key was taken makes the change final (protocol, 4.5).
 const FINAL_MS: u64 = 90 * 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,13 +31,17 @@ impl Known {
         self.changes.iter().filter(|(_, followed)| followed.last_word).map(|(id, _)| *id).collect()
     }
 
-    /// Notes which changes count now. `heard`: the list has just been seen elsewhere, without a rival to them.
-    pub fn note(&mut self, keys: &Keys, heard: bool, now_ms: u64) {
+    /// Notes which changes count now. `stands`: the key that signed the state the library has now, and its time. Only a
+    /// state dated long after the change shows that the list went on with it; an old stick, seen again, shows nothing.
+    pub fn note(&mut self, keys: &Keys, stands: Option<(Sha256Hash, u64)>, now_ms: u64) {
         let before = std::mem::take(&mut self.changes);
-        for epoch in &keys.epochs()[1..] {
+        let place = |key| keys.epochs().iter().position(|epoch| epoch.key.id() == key);
+        let stands = stands.and_then(|(key, time)| Some((place(key)?, time)));
+        for (at, epoch) in keys.epochs().iter().enumerate().skip(1) {
             let known: Vec<&Followed> = epoch.ids.iter().filter_map(|id| before.get(id)).collect();
             let since = known.iter().map(|followed| followed.since).fold(now_ms, u64::min);
-            let last_word = known.iter().any(|followed| followed.last_word) || heard && now_ms - since >= FINAL_MS;
+            let went_on = stands.is_some_and(|(place, time)| place >= at && time >= since.saturating_add(FINAL_MS));
+            let last_word = known.iter().any(|followed| followed.last_word) || went_on;
             self.changes.extend(epoch.ids.iter().map(|id| (*id, Followed { since, last_word })));
         }
     }
@@ -46,6 +50,63 @@ impl Known {
         let tip = self.tips.entry(key).or_insert((number, state));
         if number > tip.0 {
             *tip = (number, state);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kernoid_crypt::pq::HybridKeys;
+    use neforgeso_core::{
+        DOMAIN, Source,
+        list::{change_key, found},
+    };
+
+    use super::*;
+
+    struct Memory(BTreeMap<Sha256Hash, Vec<u8>>);
+
+    impl Source for Memory {
+        fn signed(&self, id: &Sha256Hash) -> Result<Option<Vec<u8>>, String> {
+            Ok(self.0.get(id).cloned())
+        }
+        fn bytes(&self, _: &Sha256Hash) -> Result<Option<Vec<u8>>, String> {
+            Ok(None)
+        }
+    }
+
+    /// Whoever hands a thief's old stick to a reader again and again must not win by that.
+    #[test]
+    fn only_a_state_dated_later_makes_a_change_final() {
+        const DAY: u64 = 86_400_000;
+        let keys = |seed| HybridKeys::from_seed(DOMAIN, [seed; 32]);
+        let start = 1_800_000_000_000;
+        let founding = found(&keys(1), keys(2).verifying(), "Test", start);
+        let mut all = Memory(BTreeMap::from([(founding.id(), founding.to_canonical())]));
+        let read = |all: &Memory, changes: &[Sha256Hash]| {
+            Keys::read(all, &founding.id(), changes, &BTreeSet::new()).unwrap().2
+        };
+        let first = read(&all, &[]);
+        let pair = (keys(3), keys(4));
+        let pair = (pair.0.verifying(), pair.1.verifying());
+        let change = change_key(founding.id(), first.newest(), &keys(2), None, pair, None, start);
+        all.0.insert(change.id(), change.to_canonical());
+        let now = read(&all, &[change.id()]);
+        let (old, new) = (keys(1).verifying().id(), keys(3).verifying().id());
+
+        let mut known = Known::default();
+        known.note(&now, Some((new, start)), start);
+        for (stands, later, last_word) in [
+            (Some((new, start)), 91, false),
+            (Some((new, start + 89 * DAY)), 400, false),
+            (Some((old, start + 91 * DAY)), 400, false),
+            (None, 400, false),
+            (Some((new, start + 90 * DAY)), 90, true),
+            // What is final stays so.
+            (Some((new, start)), 91, true),
+        ] {
+            known.note(&now, stands, start + later * DAY);
+            assert_eq!(known.finals().contains(&change.id()), last_word, "{stands:?} {later}");
         }
     }
 }

@@ -166,7 +166,7 @@ fn an_old_pair_of_keys_comes_too_late() {
     let (early, late) = (place.library("early"), place.library("late"));
     follow_new(&early, &stick);
     follow_new(&late, &stick);
-    // 90 days alone are not enough: the list has to be seen again.
+    // For `late`, the change lies 91 days before the state on the stick.
     days_pass(&place.0.join("late"), 91);
     follow(&late, &stick);
 
@@ -183,26 +183,6 @@ fn an_old_pair_of_keys_comes_too_late() {
     assert_eq!(titles(&late), ["Evil of rescue", "Faust"]);
     assert_eq!(late.check(None).unwrap().0[0].wrong, None);
     drop(rescue);
-}
-
-/// An old stick, seen again, says nothing about whether a change still stands.
-#[test]
-fn an_old_copy_makes_nothing_final() {
-    let place = Place::new();
-    let (keeper, code) = place.kept("keeper", &["Faust"]);
-    let (old, stick) = (place.dir("old"), place.dir("stick"));
-    keeper.copy(&old).unwrap();
-    keeper.copy(&stick).unwrap();
-    thief(&place, "thief", &stick, &code);
-    let school = place.library("school");
-    follow_new(&school, &stick);
-    days_pass(&place.0.join("school"), 91);
-    assert_eq!(follow(&school, &old).became, Became::Behind);
-    keeper.commit(keeper.change_key(None, &code, false, None).unwrap()).unwrap();
-    keeper.publish().unwrap();
-    keeper.copy(&stick).unwrap();
-    assert!(follow(&school, &stick).taken_back);
-    assert_eq!(titles(&school), ["Faust"]);
 }
 
 #[test]

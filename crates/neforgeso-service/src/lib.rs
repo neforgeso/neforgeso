@@ -218,15 +218,13 @@ impl Library {
         self.set_local("known.json", &all)
     }
 
-    /// Notes the state the library has now, if it is the newest of its key.
-    fn note_tip(&self, list: &Sha256Hash, known: &mut Known) {
-        let state = self.folder.state(list).ok().flatten();
-        if let Some(id) = state
-            && let Ok(Some(json)) = self.folder.signed(&id)
-            && let Ok((signed, state)) = list::read::<State>(&json, &id)
-        {
-            known.took(*signed.key(), state.number, id);
-        }
+    /// Notes the state the library has now, if it is the newest of its key. Gives its key and its time.
+    fn note_tip(&self, list: &Sha256Hash, known: &mut Known) -> Option<(Sha256Hash, u64)> {
+        let id = self.folder.state(list).ok().flatten()?;
+        let json = self.folder.signed(&id).ok().flatten()?;
+        let (signed, state) = list::read::<State>(&json, &id).ok()?;
+        known.took(*signed.key(), state.number, id);
+        Some((*signed.key(), signed.event().time.wall_ms))
     }
 
     fn keys(&self, list: &Sha256Hash) -> Result<(Signed, String, Keys)> {
@@ -383,14 +381,11 @@ impl Library {
     /// Notes which changes of key count, and the newest states. `keys` are those just seen together with another copy.
     fn settle(&self, list: &Sha256Hash, heard: Option<&Keys>) -> Result<()> {
         let mut known = self.known(list)?;
-        self.note_tip(list, &mut known);
+        let stands = self.note_tip(list, &mut known);
         match heard {
-            Some(keys) => known.note(keys, true, now_ms()),
-            None => {
-                // Not `self.keys`: a change that was beaten is still remembered and must not be missed.
-                let keys = self.keys(list)?.2;
-                known.note(&keys, false, now_ms());
-            }
+            Some(keys) => known.note(keys, stands, now_ms()),
+            // `known` counts here, too: a change that was beaten is still remembered and must not be missed.
+            None => known.note(&self.keys(list)?.2, stands, now_ms()),
         }
         self.set_known(list, known)
     }
@@ -672,7 +667,6 @@ impl Library {
                 self.remember(Contradiction { list: *list, other, shared })?;
             }
             Became::Newer(_) | Became::Same => self.settle(list, Some(&keys))?,
-            // An old copy says nothing about whether a change of key still stands.
             Became::Behind => self.settle(list, None)?,
             Became::Unfinished | Became::Refused(_) => {}
         }
