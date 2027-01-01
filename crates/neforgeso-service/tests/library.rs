@@ -307,6 +307,8 @@ fn a_bad_resolution_tells_of_the_other_branch() {
     let (keeper, _) = place.kept("keeper", &["Faust"]);
     let (one, two) = (place.dir("one"), place.dir("two"));
     keeper.copy(&one).unwrap();
+    let museum = place.library("museum");
+    follow_new(&museum, &one);
     let foreign = Foreign::new(&place, &one);
     let head = foreign.head();
     copy_all(&place.0.join("keeper"), &place.0.join("backup"));
@@ -330,6 +332,12 @@ fn a_bad_resolution_tells_of_the_other_branch() {
     let disputed: Vec<_> = listed.entries.iter().filter(|entry| listed.disputed.contains(&entry.work)).collect();
     assert_eq!((listed.contradiction, disputed.len()), (true, 1));
     assert_eq!(disputed[0].title, "Emma");
+
+    // Whoever stands before the branches part goes into none of them, and keeps the bad state in mind as well.
+    let report = follow(&museum, &one);
+    assert!(matches!(report.became, Became::Contradiction { .. }), "{:?}", report.became);
+    assert_eq!(report.state.unwrap().0, 1);
+    assert!(museum.list().unwrap().0[0].contradiction);
 }
 
 /// Whoever still stands before the two versions takes neither of them from a stick that names both.

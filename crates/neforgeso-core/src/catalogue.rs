@@ -19,7 +19,7 @@ const PART_AIM: usize = 1 << 20;
 /// The largest entry (protocol, 11).
 pub const ENTRY_MOST: usize = 64 << 10;
 /// More parts than this are not read (protocol, 11).
-const PARTS_MOST: u64 = 1 << 15;
+pub(crate) const PARTS_MOST: u64 = 1 << 15;
 
 fn safe<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u64>, D::Error> {
     kernoid_core::safe_u64(from).map(Some)

@@ -239,10 +239,13 @@ pub(crate) fn relations(
         let followed = follow_each(&both, &keys, &taken(&both, &mine)?, others, now_ms);
         Ok(Vec::from_iter(followed.into_iter().map(|followed| match followed {
             Ok(Followed { outcome: Outcome::Contradiction { shared, .. }, .. }) => Relation::Contradict(shared),
-            Ok(_) => Relation::Agree,
             // A state that does not count contradicts nothing.
+            Ok(Followed { outcome: Outcome::Taken { passed: Some(why), .. }, .. }) if why.breaks_a_rule() => {
+                Relation::Faulty
+            }
             Err(why) if why.in_the_chain() => Relation::Agree,
             Err(why) if why.breaks_a_rule() => Relation::Faulty,
+            Ok(_) => Relation::Agree,
             Err(_) => Relation::Unclear,
         })))
     };
@@ -466,7 +469,13 @@ pub(crate) fn transfer(
     let base = followed.back.map_or(mine, |back| back.map(|head| *head));
     let (head, became) = match followed.outcome {
         Outcome::Taken { head, passed, unchecked } => {
-            if let Some(why) = passed {
+            if passed == Some(Refused::KeysDisputed) {
+                notes.push(
+                    "two changes of its key contradict each other. What stood before was taken, and nothing newer is until \
+                     that is settled. Ask whoever keeps the catalogue"
+                        .into(),
+                );
+            } else if let Some(why) = passed {
                 notes.push(format!(
                     "there is a newer state, but it breaks a rule, so the newest good one was taken ({why}). Tell whoever keeps \
                      the catalogue"

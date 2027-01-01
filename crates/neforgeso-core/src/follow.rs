@@ -11,9 +11,9 @@ use kernoid_crypt::signed::Signed;
 
 use crate::{
     Source,
-    catalogue::{Catalogue, ContentError},
+    catalogue::{Catalogue, ContentError, PARTS_MOST},
     keys::Keys,
-    list::{ListError, State, read, verify},
+    list::{KeyChange, ListError, State, read, verify},
 };
 
 /// How far ahead of the own clock a state may be dated.
@@ -118,7 +118,12 @@ struct Link {
 fn link(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Link, Refused> {
     let json = source.signed(id).map_err(|e| ListError::Unreadable("state", e))?.ok_or(ListError::Missing("state"))?;
     let (signed, state, fault) = match read::<State>(&json, id) {
-        Ok((signed, state)) => (signed, state, None),
+        Ok((signed, state)) => {
+            let parts = state.parts.is_power_of_two() && state.parts <= PARTS_MOST;
+            let why = || Refused::Form(ListError::Unreadable("state", format!("{} parts", state.parts)));
+            let fault = (!parts).then(why);
+            (signed, state, fault)
+        }
         Err(why @ ListError::Unreadable(..)) => {
             let (signed, state) = State::without_form(&json, id).ok_or(why.clone())?;
             (signed, state, Some(Refused::Form(why)))
@@ -286,9 +291,10 @@ impl<'a, S: Source> Chains<'a, S> {
             return true;
         }
         let higher = self.links.get(other).is_some_and(|link| link.state.number < new.state.number);
+        // Entries that nobody has cannot be waited for: one signed state without any would block for ever.
         higher
             && self.resumed(&new.id, other)
-            && self.entries(other).is_ok_and(|entries| entries.without(&new.entries).next().is_none())
+            && self.entries(other).map_or(true, |entries| entries.without(&new.entries).next().is_none())
     }
 
     fn entries(&self, id: &Sha256Hash) -> Result<Catalogue, Refused> {
@@ -419,7 +425,31 @@ pub fn follow_each(
     tips.iter().map(|tip| follow_in(&mut chains, true, Some(mine), &[], tip, now_ms)).collect()
 }
 
-/// `whole`: every chain is read down to its start, so that `chains` can be used again.
+/// The newest state that the states of all changes of key in dispute go on from: what stood before stays valid.
+fn before_dispute(source: &impl Source, keys: &Keys) -> Result<Option<Sha256Hash>, Refused> {
+    let mut chains = Chains::new(source, keys);
+    let mut shared: Option<Sha256Hash> = None;
+    for id in &keys.disputed {
+        const WHAT: &str = "change of key";
+        let json = source.signed(id).map_err(|e| ListError::Unreadable(WHAT, e))?.ok_or(ListError::Missing(WHAT))?;
+        let last = read::<KeyChange>(&json, id)?.1.last;
+        if last == keys.list() {
+            return Ok(None);
+        }
+        chains.load(&last, None)?;
+        shared = match shared {
+            None => Some(last),
+            Some(before) => match chains.shared(&before, &last) {
+                None => return Ok(None),
+                shared => shared,
+            },
+        };
+    }
+    Ok(shared)
+}
+
+/// `whole`: the states are only compared, and nothing is taken instead of `tip`. Every chain is read down to its start, so
+/// that `chains` can be used again.
 fn follow_in<S: Source>(
     chains: &mut Chains<S>,
     whole: bool,
@@ -430,7 +460,14 @@ fn follow_in<S: Source>(
 ) -> Result<Followed, Refused> {
     let (source, keys) = (chains.source, chains.keys);
     if !keys.disputed.is_empty() {
-        return Err(Refused::KeysDisputed);
+        // Whoever has nothing yet takes what stood before.
+        let before = if mine.is_none() { before_dispute(source, keys)? } else { None };
+        let Some(before) = before else { return Err(Refused::KeysDisputed) };
+        let mut followed = follow(source, &keys.undisputed(), None, others, &before, now_ms)?;
+        if let Outcome::Taken { passed, .. } = &mut followed.outcome {
+            *passed = Some(Refused::KeysDisputed);
+        }
+        return Ok(followed);
     }
     let mut base = mine.cloned();
     let mut back = None;
@@ -446,9 +483,13 @@ fn follow_in<S: Source>(
         return done(Outcome::Same);
     }
     let old = |place: usize| place + 1 < keys.epochs().len();
-    if old(link(source, keys, tip)?.place) && standing(source, keys, tip)? != Some(*tip) {
+    let void = old(link(source, keys, tip)?.place) && standing(source, keys, tip)? != Some(*tip);
+    // What stands instead of a void state is the one the newest change of key names.
+    let instead = keys.newest().last.filter(|last| void && !whole && *last != keys.list());
+    if void && instead.is_none() || instead.is_some() && instead == base.as_ref().map(|base| base.id) {
         return done(Outcome::Behind);
     }
+    let tip = instead.as_ref().unwrap_or(tip);
     // To find where branches part, all of them are needed down to there.
     chains.load(tip, base.as_ref().filter(|_| others.is_empty() && !whole))?;
     for other in others {
@@ -483,6 +524,8 @@ fn follow_in<S: Source>(
         before = shared.map(|id| chains.head(&id)).transpose()?;
     }
 
+    // The ends of branches that a refused state was to join. Whoever stands before they part takes none of them.
+    let mut refused_ends: Vec<Sha256Hash> = Vec::new();
     let line: Vec<Sha256Hash> = chains.line(&top).map(|(id, _)| id).collect();
     for id in line.iter().take_while(|id| before.as_ref().is_none_or(|before| before.id != **id)) {
         let unsettled = |settled: &dyn Fn(&Sha256Hash) -> bool| {
@@ -492,6 +535,10 @@ fn follow_in<S: Source>(
         };
         if let Some(contradiction) = unsettled(&|branch| chains.resumed(id, branch)) {
             return done(contradiction);
+        }
+        let apart = |end: &&Sha256Hash| !chains.leads_to(id, end) && !chains.leads_to(end, id);
+        if let Some(end) = refused_ends.iter().find(apart) {
+            return done(Outcome::Contradiction { other: *end, shared: chains.shared(id, end) });
         }
         // A later state repairs the date of those before it. But nobody goes back for it: else a thief could put states for
         // months to come on one stick, and a reader would take one after the other (protocol, 4.5, rule 2).
@@ -520,7 +567,12 @@ fn follow_in<S: Source>(
         });
         match checked {
             Ok(outcome) => return done(outcome),
-            Err(why) if why.breaks_a_rule() => passed = passed.or(Some(why)),
+            Err(why) if why.breaks_a_rule() => {
+                if base.is_some() && !whole {
+                    refused_ends.extend(state.resumes.iter().flatten());
+                }
+                passed = passed.or(Some(why));
+            }
             Err(why) => return Err(why),
         }
     }

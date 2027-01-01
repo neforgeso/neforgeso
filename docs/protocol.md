@@ -5,7 +5,7 @@ nav_order: 2
 
 # The protocol between nodes
 
-**Draft 0.10, 2027-01-01.** A proposal, to be discussed. A first program speaks the part that needs no network, and everything in it may change. Decided are
+**Draft 0.11, 2027-01-01.** A proposal, to be discussed. A first program speaks the part that needs no network, and everything in it may change. Decided are
 pledges for whole shelves, silent nodes, and, from the first version on, Tor, direct ways through routers and private networks. Three independent reviews attacked earlier drafts, the last one the program as well, and a small simulation played section 6 with a hundred nodes; what they found is worked in
 here. What is not settled is marked **OPEN**. The principles are in
 [the design](design.md), section 1; why there is such a library at all is in the [whitepaper](https://github.com/neforgeso/whitepaper).
@@ -63,8 +63,8 @@ No message puts a work on somebody else's node, none deletes anything there, and
 - **Unknown members** of a signed object MUST be kept as they are, because the signature covers them, and MUST NOT change what a
   reader does.
 - **Wrong values.** What a rule calculates with has to be right, or the state is refused; what only describes is kept and shown as it is. Section 4.6 says which is which for entries. A member of the wrong type is a wrong value, and so is `null` where a member could simply be missing. Every number is a whole
-  one from 0 to 2^53 − 1.
-- **`v`** is 0 in everything this document describes. Another value is no fault of the keeper: the reader stays where it is and says that it takes a newer program. What the members that are calculated with may be changes only with a new `v`.
+  one from 0 to 2^53 − 1, also in members the reader does not know. A signed object with another number is not one of this protocol, like one that is not in canonical form: the reader stays where it is.
+- **`v`** is 0 in everything this document describes. Any other value, whatever its type, is no fault of the keeper: the reader stays where it is and says that it takes a newer program. What the members that are calculated with may be changes only with a new `v`.
 
 A catalogue entry takes about 400 bytes, a hybrid signature 4,500 as text. That is why whole lists are signed, never single entries.
 
@@ -129,10 +129,10 @@ Whoever checks the Ed25519 half MUST use the equation without the cofactor and r
 - `key` is the id of the key that signed. The key itself is in the founding record or in a change of key.
 - **The id** is SHA-256 over the canonical JSON of `event`, 567 bytes here: `sha256:b0e664dfc321f3cac1e000bed3c2fc4b7860a2f259e35290f29aafd041923582`. Neither `key` nor `sig` is in it.
 - `time` has exactly three members. `wall_ms` counts milliseconds since 1970-01-01 UTC, `counter` orders what was signed in the same millisecond, and `device` MUST be the 64 digits of `key`.
-- `seq` is a whole number from 1, and `prev` a hash or `null`. Both MUST be there, but their values are not checked.
+- `seq` is a whole number from 1, and `prev` a hash or `null`. Both MUST be there in this form; otherwise it is no event: the reader stays where it is, as with damage. Their values are compared with nothing.
 - The examples in section 4 leave out `type`, `time`, `seq`, `prev` and the signature.
 
-Whole signed objects, and what a reader does with them in 40 cases, are in
+Whole signed objects, and what a reader does with them in 51 cases, are in
 [`vectors.json`](https://github.com/neforgeso/neforgeso/blob/main/crates/neforgeso-core/tests/vectors.json).
 
 ## 3. Works
@@ -241,11 +241,13 @@ A signed object of the kind `neforgeso_state`:
   compares, before it jumps.
 - `keys` is the id of the newest change of key. After a change every state MUST have it, before the first one none.
 - **Following.** A reader takes a state only if `earlier` and `previous` lead back to the last state it took. For that, it fetches the states between with `get`; each takes about 5 KB.
-- **A fault of the chain** is a state that has not the form described here, a wrong `number`, `previous`, `earlier`, `keys` or `resumes`, or keys in the wrong order. Everybody sees it alike. So a state with one does not count, nor does any that leads back through it, and it makes no contradiction. The keeper signs a right one in its place, with the same number.
+- **A fault of the chain** is everything that the signed object alone shows to be wrong: a state that has not the form described here – also if `parts` is no power of two or above the limit (section 11) –, a wrong `number`, `previous`, `earlier`, `keys` or `resumes`, or keys in the wrong order. Everybody sees it alike. So a state with one does not count, nor does any that leads back through it, and it makes no contradiction. The keeper signs a right one in its place, with the same number.
   `earlier` can be checked only by whoever has the states between. Who cannot, and sees two states with the same `previous`, fetches them before it speaks of a contradiction.
-- **A fault of the content** is everything else that breaks a rule: index and parts, a `count` or `shelves` that do not fit them, entries that are gone or wrong (section 4.6). The state counts, but nobody takes it. A reader compares a new state only with the last one it **took**, not with those it skipped or refused.
+- **A fault of the content** is everything else that breaks a rule and shows only in index and parts: a `count`, `parts` or `shelves` that do not fit them, entries that are gone or wrong (section 4.6). The state counts, but nobody takes it. A reader compares a new state only with the last one it **took**, not with those it skipped or refused.
 - **Going back to a good one.** If the newest state has a fault, the reader takes the newest one before it that has none and comes after the last one it took; without such a one it stays where it is. It always says that there is a newer one with a fault. So one slip of the keeper does not shut out those who come new.
-  **Nobody goes back for anything else.** When something is missing or damaged, or a signature is not valid, the reader stays where it is and fetches it again; otherwise one damaged file would pass an old state off as the newest. An index or a part larger than the limits (section 11) cannot be told from damage, because nobody fetches it to the end. The same holds for a state dated ahead: otherwise a thief could put the states
+  If the newest state is void because of a change of key (section 4.5), the newest good one is looked for from the `last` of the newest change back. And if the faulty state carries `resumes`, a reader who took a state before does not go back into one of the branches it names: that would be
+  a new entry from a branch (section 4.4). Only what all of its ends lead to can be taken; whoever has nothing yet takes one branch, as always.
+  **Nobody goes back for anything else.** When something is missing or damaged, a signature is not valid, or the key that signed is none of this list, the reader stays where it is and fetches it again; otherwise one damaged file would pass an old state off as the newest. An index or a part larger than the limits (section 11) cannot be told from damage, because nobody fetches it to the end. The same holds for a state dated ahead: otherwise a thief could put the states
   of the next months on one stick, and a change of key would become final by it (section 4.5).
 - **Repairing.** The keeper repairs a fault of the content in a later state, for example by putting a missing entry back. Every entry and every right the fault touched gets the number of the repairing state as `changed` or `since`. So those who
   refused the faulty state and those who took it as their first one can both go on.
@@ -285,7 +287,7 @@ While it lasts:
   state 4 of the other, and a copy would be counted that does not exist.
 - **Whoever skipped it checks the same with the later state they take:** all works of the named ends are in it, and what was not in `previous` has the number of the state with `resumes` or a higher one.
 - **Whoever stands on another branch, or knows one,** also compares the works of the state they stand at, or know as its end, with the new one. That an end leads to it is not enough: a state between could have dropped a work, and nobody would notice.
-- **Ends whose entries cannot be had** are not checked. The reader says so and takes the state. Otherwise a thief could prevent every resolution with one signed state without content.
+- **Ends whose entries cannot be had** are not checked, whether the state names them or not. The reader says so and takes the state. Otherwise a thief could prevent every resolution with one signed state without content.
 - A keeper whose key was stolen changes the key first (section 4.5).
 
 **A branch the state does not name.** The keeper may not have heard of all. A reader that knows such a branch, or stands on it, takes the state if it contains every work of that branch and has a higher number than its end. Otherwise the list goes on standing still for this reader, and it hands the branch
@@ -336,7 +338,7 @@ A signed object of the kind `neforgeso_key`:
    the reader took the change. An older state proves nothing, however often it is seen: otherwise a thief who has only the recovery key could win with one old stick. An emergency that a planned change beats does not count as another one. From then on, another change is shown, but not followed. For an
    official list, a change that has stood in the log for 90 days without another one beside it is final for everybody.
 3. Otherwise a planned one beats every emergency. So whoever steals only one of the two keys is beaten by the keeper, who has both.
-4. Two planned ones, or two emergencies without a planned one, are a contradiction: the list stands still as in 4.4, and what stood before stays valid. A planned change ends the second case.
+4. Two planned ones, or two emergencies without a planned one, are a contradiction: the list stands still, and what stood before stays valid. Whoever took a state stays there, also if it is signed with one of the new keys. Whoever has nothing yet takes the newest good state that the `last` of all these changes lead to. A planned change ends the second case.
 
 **Why final?** Without the second rule, every old pair of keys would stay dangerous for ever: whoever found one years later could take the list over from where it was then, or bring it to a standstill. The price: whoever was cut off when a change came
 may follow another key than the rest, and a thief who supplies a reader alone for 90 days, and signs new states all the while, still wins. If a list does not change any more, its last change of key never becomes final. The software shows both changes then, and its operator can take the list in anew. Without a log, whoever reads a list for the first time has no memory and goes by rules 3 and 4 alone.
@@ -390,7 +392,7 @@ A change of key is valid **without the log**. It is entered there as soon as pos
 | `of`, `sponsor`, `removed` | – | kept like an unknown member |
 | `in` of a right | the state is refused | a text that is neither `*` nor two capital letters: the right is kept and counts as not cleared |
 | `status` of a right | the state is refused | a text that is none of the four: the right is kept and counts as not cleared |
-| `since` of a right | refused if the right is cleared | the state is refused |
+| `since` of a right | refused if the right is cleared | the state is refused. If the right does not count as cleared, any number may stand there |
 | `shelves` of a state, or a class in it | 0 bits | a class other than `text` and `large`: the state is refused, as a fault of the chain |
 
 - A reader MUST refuse a state in which an entry was added or its `class` changed, or a right became cleared, and `changed` or `since` does not name a state after the last one the reader took. So nobody can enter

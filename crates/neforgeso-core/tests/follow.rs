@@ -7,7 +7,7 @@ use std::{
 };
 
 use kernoid_core::{
-    Sha256Hash,
+    Bytes, Sha256Hash,
     log::{Clock, Event},
 };
 use kernoid_crypt::{
@@ -1148,6 +1148,49 @@ fn write_vectors() {
     place.entries.get_mut(&entry("a").work).unwrap().rights[0].since = None;
     let place = w.forge(1, &one, &place, |_| ());
     case("a right for a place that is none counts as not cleared", Some(&one), place, start, "taken");
+    let void = w.forge(1, &three, &three.entries, |_| ());
+    case("the newest state is void, and a reader comes new", None, void, (none, &planned), "taken");
+    case("the newest state is void, and the reader is behind", Some(&one), void, (none, &planned), "taken");
+    case(
+        "two planned changes contradict each other, and a reader comes new",
+        None,
+        next.id,
+        (none, &two_planned),
+        "taken",
+    );
+    case("a bad resolution, seen from before the branches part", Some(&one), lost, start, "contradiction");
+    case("a bad resolution, and a reader comes new", None, lost, start, "taken");
+    let empty = w.publish(1, Some(&one), &["a", "b", "nobody has this"]);
+    case("a branch that is not named, and nobody has its entries", Some(&two), joined.id, start, "taken");
+    let parts = w.forge(1, &two, &two.entries, |s| s.parts = 3);
+    case("three parts are a fault of the chain, and no contradiction", Some(&three), parts, start, "refused");
+    let foreign = w.forge(9, &two, &two.entries, |_| ());
+    case("nobody goes back from a state with a foreign key", Some(&one), foreign, start, "refused");
+    let mut raw = |change: &dyn Fn(&mut Value)| {
+        let mut state = serde_json::to_value(&two.state).unwrap();
+        (state["previous"], state["number"]) = (json!(two.id), json!(3));
+        let signer = keys(1);
+        let time = Clock::new(device_of(signer.verifying())).now(NOW);
+        let signed = Signed::sign(Event::new(time, 1, None, &state).unwrap(), &signer).unwrap();
+        let mut event = serde_json::from_slice::<Value>(&signed.to_canonical()).unwrap()["event"].take();
+        change(&mut event);
+        let event = kernoid_core::to_canonical_vec(&event).unwrap();
+        let id = Sha256Hash::of(&event);
+        let sig = Bytes(signer.sign(&[b"kernoid signed event v1\0", &event[..]].concat()));
+        let event: Value = serde_json::from_slice(&event).unwrap();
+        let signed = json!({"type": "signed", "key": signer.verifying().id(), "sig": sig, "event": event});
+        w.all.0.insert(id, kernoid_core::to_canonical_vec(&signed).unwrap());
+        id
+    };
+    let version = raw(&|event| event["v"] = json!("0"));
+    case("nobody goes back from a state whose version is a text", Some(&one), version, start, "refused");
+    let position = raw(&|event| event["seq"] = json!(0));
+    case("nobody goes back from what is no event", Some(&one), position, start, "refused");
+    let mut later = same.clone();
+    let right = &mut later.entries.get_mut(&entry("a").work).unwrap().rights[0];
+    (right.status, right.since) = ("unknown".into(), Some(9));
+    let later = w.forge(1, &one, &later, |_| ());
+    case("any number in `since` of a right that is not cleared", Some(&one), later, start, "taken");
     for case in &mut cases {
         match case["name"].as_str().unwrap() {
             "an emergency takes a reader back" | "a planned change beats an emergency" => case["back"] = json!(two.id),
@@ -1155,10 +1198,16 @@ fn write_vectors() {
             "the newest state breaks the chain, and the one before it is taken"
             | "the newest state has lost an entry, and the one before it is taken" => case["takes"] = json!(two.id),
             "the own branch goes on while another is known" => case["others"] = json!([branch.id]),
+            "the newest state is void, and a reader comes new"
+            | "the newest state is void, and the reader is behind"
+            | "two planned changes contradict each other, and a reader comes new" => case["takes"] = json!(three.id),
+            "a bad resolution, and a reader comes new" => case["takes"] = json!(two.id),
+            "a branch that is not named, and nobody has its entries" => case["others"] = json!([branch.id, empty.id]),
             _ => {}
         }
     }
 
+    w.all.0.remove(&empty.state.index);
     // Signatures are random: those of objects that are there already stay, so that a change shows what is new.
     let before: Value = serde_json::from_slice(&fs::read(VECTORS).unwrap()).unwrap();
     let mut signed = Map::new();
