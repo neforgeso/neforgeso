@@ -178,8 +178,9 @@ fn an_old_pair_of_keys_comes_too_late() {
     found.copy(&evil).unwrap();
     assert_eq!(follow(&early, &evil).became, Became::Newer(Some(1)));
     let report = follow(&late, &evil);
-    assert!(matches!(report.became, Became::Refused(_)), "{report:?}");
-    assert!(report.notes.iter().any(|note| note.contains("90 days")), "{report:?}");
+    // The key of a change that does not count is void, so what the list goes on from is looked for before it: nothing newer.
+    assert_eq!(report.became, Became::Behind, "{report:?}");
+    assert!(!report.taken_back && report.notes.iter().any(|note| note.contains("90 days")), "{report:?}");
     assert_eq!(titles(&late), ["Evil of rescue", "Faust"]);
     assert_eq!(late.check(None).unwrap().0[0].wrong, None);
     drop(rescue);

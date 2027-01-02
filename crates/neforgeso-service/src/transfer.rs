@@ -468,7 +468,29 @@ pub(crate) fn transfer(
     let taken_back = followed.back.is_some();
     let base = followed.back.map_or(mine, |back| back.map(|head| *head));
     let (head, became) = match followed.outcome {
-        Outcome::Taken { head, passed, unchecked } => {
+        Outcome::Refused(why) => {
+            let works = bring_all(from, to, base.as_ref())?;
+            keep_keys()?;
+            if taken_back {
+                if let Some(base) = &base {
+                    entries_too(&both, to, list, &base.state)?;
+                    for (signed, _) in history(&both, list, &base.id, &BTreeSet::new())? {
+                        to.put_signed(&signed)?;
+                    }
+                }
+                to.set_state(list, base.as_ref().map(|base| &base.id))?;
+            }
+            let became = Became::Refused(why.to_string());
+            return Ok((report(base.as_ref(), became, taken_back, works, notes), keys));
+        }
+        Outcome::Taken { head, passed, unchecked, apart } => {
+            if apart.is_some() {
+                notes.push(
+                    "there are newer states that contradict each other. What all of them go on from was taken, and nothing \
+                     newer is until whoever keeps the catalogue has resolved it"
+                        .into(),
+                );
+            }
             if passed == Some(Refused::KeysDisputed) {
                 notes.push(
                     "two changes of its key contradict each other. What stood before was taken, and nothing newer is until \

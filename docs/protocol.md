@@ -5,7 +5,7 @@ nav_order: 2
 
 # The protocol between nodes
 
-**Draft 0.11, 2027-01-01.** A proposal, to be discussed. A first program speaks the part that needs no network, and everything in it may change. Decided are
+**Draft 0.12, 2027-01-02.** A proposal, to be discussed. A first program speaks the part that needs no network, and everything in it may change. Decided are
 pledges for whole shelves, silent nodes, and, from the first version on, Tor, direct ways through routers and private networks. Three independent reviews attacked earlier drafts, the last one the program as well, and a small simulation played section 6 with a hundred nodes; what they found is worked in
 here. What is not settled is marked **OPEN**. The principles are in
 [the design](design.md), section 1; why there is such a library at all is in the [whitepaper](https://github.com/neforgeso/whitepaper).
@@ -132,7 +132,7 @@ Whoever checks the Ed25519 half MUST use the equation without the cofactor and r
 - `seq` is a whole number from 1, and `prev` a hash or `null`. Both MUST be there in this form, and so MUST `type` and `time`; otherwise it is no event: the reader stays where it is, as with damage. The values of `seq` and `prev` are compared with nothing.
 - The examples in section 4 leave out `type`, `time`, `seq`, `prev` and the signature.
 
-Whole signed objects, and what a reader does with them in 68 cases, are in
+Whole signed objects, and what a reader does with them in 102 cases, are in
 [`vectors.json`](https://github.com/neforgeso/neforgeso/blob/main/crates/neforgeso-core/tests/vectors.json).
 
 ## 3. Works
@@ -246,9 +246,9 @@ A signed object of the kind `neforgeso_state`:
 - **A fault of the content** is everything else that breaks a rule and shows only in index and parts: a `count`, `parts` or `shelves` that do not fit them, entries that are gone or wrong (section 4.6). The state counts, but nobody takes it. A reader compares a new state only with the last one it **took**, not with those it skipped or refused.
 - **Going back to a good one.** If the newest state has a fault, the reader takes the newest one before it that has none and comes after the last one it took; without such a one it stays where it is. It always says that there is a newer one with a fault. So one slip of the keeper does not shut out those who come new.
   "Before" is what `previous` leads to, also if `previous` itself is wrong.
-  If the newest state is void because of a change of key (section 4.5), the newest good one is looked for from the `last` of the newest change back. And if the faulty state carries `resumes`, whether chain or content is at fault, a reader who took a state before does not go back into one of the branches it names: that would be
-  a new entry from a branch (section 4.4). Only what all of these ends and every other branch the reader knows lead to can be taken, also while the contradiction lasts; ends that do not count are left out. Whoever has nothing yet takes one branch, as always.
-  **Nobody goes back for anything else.** When something is missing or damaged, a signature is not valid, or the key that signed is none of this list – neither its first one nor that of a change that counts –, the reader stays where it is and fetches it again; otherwise one damaged file would pass an old state off as the newest. An index or a part larger than the limits (section 11) cannot be told from damage, because nobody fetches it to the end. The same holds for a state dated ahead: otherwise a thief could put the states
+  If the newest state is void because of a change of key (section 4.5), whether it also has a fault or not, or `previous` leads from it to such a state before it leads to a good one, the newest good one is looked for from the `last` of the newest change that counts back; if no change counts, the reader stays where it is. And if the faulty state carries `resumes`, whether chain or content is at fault, a reader who took a state before does not go back into one of the branches it names: that would be
+  a new entry from a branch (section 4.4). Only what all of these ends and every other branch the reader knows lead to can be taken, also while the contradiction lasts; ends that do not count are left out, and so are those that another one leads to, because they are none. Whoever has nothing yet takes one branch, as always.
+  **Nobody goes back for anything else.** When something is missing or damaged, a signature is not valid, or the key that signed is none of this list – neither its first one nor that of a change of key that a recovery key of this list signed (section 4.5) –, the reader stays where it is and fetches it again; otherwise one damaged file would pass an old state off as the newest. An index or a part larger than the limits (section 11) cannot be told from damage, because nobody fetches it to the end. The same holds for a state dated ahead: otherwise a thief could put the states
   of the next months on one stick, and a change of key would become final by it (section 4.5).
 - **Repairing.** The keeper repairs a fault of the content in a later state, for example by putting a missing entry back. Every entry and every right the fault touched gets the number of the repairing state as `changed` or `since`. So those who
   refused the faulty state and those who took it as their first one can both go on.
@@ -271,7 +271,8 @@ on.
 
 While it lasts:
 
-- **The reader stays at the state it took.** New entries from either branch are not taken. That also holds if its own branch goes on.
+- **The reader takes nothing that stands in one branch alone.** It stays at the state it took, also if its own branch goes on. Only if the branches part later than that does it go on, to the newest good state that all of them lead to by `previous`: nobody disputes that one. `resumes` does not count here, because two resolutions can join the same branches and each go on from another. So it makes no difference in which order it hears of them, if it knew of the contradiction before it took a state of any.
+  A branch whose newest state has a fault of the chain ends with the newest one before it that counts. What the reader knows of them it keeps in mind: the contradiction lasts, even if all ends lead to the state it stands at.
 - **Entries whose work the other branch lacks are disputed.** They are shown as such, and their files are kept. Pledges made go on covering them, no new one counts them. If the entries of the other branch cannot be had, all those are disputed whose `changed` is higher than the number of the last state
   both share.
 - **What both branches contain** – the same work – stays valid. A pledge that stands in both goes on counting as long as the checks succeed (section 6). So nobody can
@@ -280,7 +281,7 @@ While it lasts:
 
 **The keeper resolves it** with a state that carries `"resumes": ["sha256:…", "sha256:…"]`. This works for every list, with or without a log.
 
-- It names the ends of all branches the keeper knows, at least two and none twice. `previous` is the one of them it goes on from. Each has to count; those other than `previous` are signed with the same key as this state, because branches of an older key are void. An end other than `previous` that a key signed which is none of this list does not count either, so `resumes` is wrong; if it is `previous` or a state behind an end, the reader stays where it is (section 4.3). Which key signed is told by `time.device`, because the id of the event covers it and not `key`: if the two differ, the object is damaged (section 2.1), and nobody goes back for it.
+- It names the ends of all branches the keeper knows, at least two, at most 100, and none twice. A keeper who knows more joins them in several states, each going on from the one before; readers then go by the last one, which leads to all. `previous` is the one of them it goes on from. Each has to count; those other than `previous` are signed with the same key as this state, because branches of an older key are void. An end other than `previous` that is signed with the key of a change that does not count, or with a key that is none of this list, does not count either, so `resumes` is wrong; if the key is none of this list and the state is `previous` or one behind an end, the reader stays where it is (section 4.3). Which key signed is told by `time.device`, because the id of the event covers it and not `key`: if the two differ, the object is damaged (section 2.1), and nobody goes back for it.
 - Its `number` is one higher than the highest of the ends. `earlier` follows `previous` alone, as always.
 - **Nothing gets lost by it.** It MUST contain every work that stands in any of the branches it names; otherwise it is refused. Titles, rights and the rest are the keeper's to choose. Entries nobody wants are marked `removed`.
   Without this rule, a keeper – or whoever forces them, or a thief – could branch off early and so remove a book from every catalogue.
@@ -288,13 +289,16 @@ While it lasts:
   state 4 of the other, and a copy would be counted that does not exist.
 - **Whoever skipped it checks the same with the later state they take:** all works of the named ends are in it, and what was not in `previous` has the number of the state with `resumes` or a higher one.
 - **Whoever stands on another branch, or knows one,** also compares the works of the state they stand at, or know as its end, with the new one. That an end leads to it is not enough: a state between could have dropped a work, and nobody would notice.
-- **Ends whose entries cannot be had** are not checked, whether the state names them or not. The reader says so and takes the state; once the entries turn up with that end, they are checked like those of any other branch. Otherwise a thief could prevent every resolution with one signed state without content.
+- **Ends whose entries cannot be had** are not checked, whether the state names them or not. The reader says so, takes the state and keeps the end in mind. Otherwise a thief could prevent every resolution with one signed state without content.
+  With everything it gets of the list later, it looks for these entries by itself. Once it has them, it compares them with the state it stands at. If every work is there, the end is done with. If one is missing, the list stands still for this reader as with a branch the state does not name, until a state has every work of that end; but nothing becomes disputed by it, because the keeper has joined that branch. Only the works are compared then, not the numbers.
+  The keeper does the same and puts what was missing into the next state; that needs no `resumes`, because the end was joined before.
+- **A reader keeps at most 100 ends of a list in mind.** As long as there is room, all are kept, also an earlier end of the same branch: a state between could have dropped a work. If there is no room for another, first those go that are settled by now, or that a later end leads to. Those of a contradiction that lasts come before those whose entries could not be had: for one of the former, the one of the latter that was added last is given up. Apart from that, those already there stay, and a further one is not kept; which one, if several come at once, is up to the reader. With 100 open branches the list stands still anyway, and a branch that was not kept counts again as soon as somebody names it.
 - A keeper whose key was stolen changes the key first (section 4.5).
 
 **A branch the state does not name.** The keeper may not have heard of all. A reader that knows such a branch, or stands on it, takes the state if it contains every work of that branch and has a higher number than its end, and if that branch has no resolution of its own. Otherwise the list goes on standing still for this reader, and it hands the branch
 on (sections 5.2 and 8.1); the next state of the keeper can have what was lacking. Up to this end the branch is settled. If it goes on, that is a new contradiction.
 
-*Proposed, not decided yet:* a branch **has a resolution of its own** if its end is a state with `resumes`, or leads back to one by `previous`, to which the other branch does not lead by `previous` or `resumes`. Only a branch that has one settles another, and only one that has none is settled without being named. A later state of the settling branch does it as well as the one with `resumes`; the works and the number that count are those of the state to be taken. A resolution whose content is at fault counts as one, because the state counts (section 4.3). If both have one, that is a
+A branch **has a resolution of its own** if its end is a state with `resumes`, or leads back to one by `previous`, to which the other branch does not lead by `previous` or `resumes`. Only a branch that has one settles another, and only one that has none is settled without being named. A later state of the settling branch does it as well as the one with `resumes`; the works and the number that count are those of the state to be taken. A resolution whose content is at fault counts as one, because the state counts (section 4.3). If both have one, that is a
 contradiction like any other: the reader stays where it is, whatever works and numbers the two have, until the keeper names both ends in one `resumes`. Otherwise two resolutions of the same contradiction would overtake each other without end, and a reader would change sides each time without hearing of it.
 
 **Going back.** After `resumes`, a reader on another branch goes back to the newest state of its own that the new one leads to by `previous`; after a change of key, to the state named in `last`.
@@ -331,8 +335,10 @@ A signed object of the kind `neforgeso_key`:
   **emergency**. A change whose `current` is not valid does not count at all.
 - `after` is the change before it, or the founding record. `last` is the last state that counts with the old key; if that key signed none, the same as in the change before, or the founding record.
 - **Of the states of the old key, only `last` and those its `previous` leads to count.** All others are void, wherever they branch off, and are no contradiction. So whoever has stolen an old key cannot disturb the list with it any more.
+- **`last` is a state of this list**, signed with its first key or that of a change that counts before this one, or the founding record. If it is shown to be anything else – the id leads to something that is no state, to one of another list, or to one that another key signed, which `time.device` tells –, the change does not count at all, as with a wrong `current`. If `last` cannot be had or is damaged, that cannot be told: the change counts, and the reader stays where it is.
+  Readers check nothing else of it. A fault of its own or of a state behind it does not make the change void, and if it lies before the `last` of the change before, no state of the new key counts (section 4.3, keys in the wrong order). Both are for the keeper to avoid.
 - The first state of the new key names `last` as `previous`.
-- If a change is beaten after all, by the rules below, the states of its key do not count any more. Whoever took one goes back as after any change of key (section 4.4).
+- **If a change does not count**, the states signed with its key are void like those of an old key – whether it is beaten by the rules below, has a wrong `current` or `last`, or follows such a change. That holds only if it has the form shown here and the recovery key named before it signed it; anybody else's change says nothing about this list. A key that another change brings in rightly stays one. Whoever took such a state goes back as after any change of key (section 4.4).
 - A new `recovery` key is named each time.
 - **A key never comes back.** A change that names a key which spoke for this list before does not count: a state is assigned to its time by its key, and that would no longer be clear.
 
@@ -343,7 +349,7 @@ A signed object of the kind `neforgeso_key`:
    the reader took the change. An older state proves nothing, however often it is seen: otherwise a thief who has only the recovery key could win with one old stick. An emergency that a planned change beats does not count as another one. From then on, another change is shown, but not followed. For an
    official list, a change that has stood in the log for 90 days without another one beside it is final for everybody.
 3. Otherwise a planned one beats every emergency. So whoever steals only one of the two keys is beaten by the keeper, who has both.
-4. Two planned ones, or two emergencies without a planned one, are a contradiction: the list stands still, and what stood before stays valid. Whoever took a state stays there, also if it is signed with one of the new keys. Whoever has nothing yet takes the newest good state that the `last` of all these changes lead to. A planned change ends the second case.
+4. Two planned ones, or two emergencies without a planned one, are a contradiction: the list stands still, and what all of them let count stays valid. Every reader goes to the newest good state that the `last` of all these changes lead to: nobody disputes that one. If there is none, it begins anew, as after a change that lets no state count. That also holds for whoever stands on a later state of the old key, even if one of the changes lets it count, so that it makes no difference which change such a reader hears of first. For the same reason a state counts as good here only if somebody who comes from the state before it would take it, even if this reader took it earlier, when entries were missing. If that cannot be told because something is missing, the reader stays. Only whoever took a state signed with one of the new keys, or a later one, stays there. If one `last` cannot be had, everybody stays. A planned change ends the second case.
 
 **Why final?** Without the second rule, every old pair of keys would stay dangerous for ever: whoever found one years later could take the list over from where it was then, or bring it to a standstill. The price: whoever was cut off when a change came
 may follow another key than the rest, and a thief who supplies a reader alone for 90 days, and signs new states all the while, still wins. If a list does not change any more, its last change of key never becomes final. The software shows both changes then, and its operator can take the list in anew. Without a log, whoever reads a list for the first time has no memory and goes by rules 3 and 4 alone.
@@ -515,7 +521,7 @@ there is none, the connection ends.
   the rescue, and two states with the same number would look like nothing new.
 - What it gets, the asker checks and compares as in section 4. If the answerer is only behind, nothing happens.
 - With `wait`, the answer may take up to that many seconds if there is nothing new, at most 25. If the answer came at once and brought only what the asker already had, the other is behind: the asker sends it `wait` again only after an hour, or when it has something new itself.
-- If the answerer knows branches that contradict its newest state (section 4.4), it names their ends as `branches`, at most 100. That is only a hint: the asker fetches and checks each like any other state.
+- If the answerer knows branches that contradict its newest state or, going on from it, each other (section 4.4), it names their ends as `branches`, at most 100. That is only a hint: the asker fetches and checks each like any other state.
 - If not everything fits, the answer says `"more": true`, and the asker asks again with what it has now. Whoever follows more lists than fit into one request sends several.
 - An open node MAY enclose the newest state of its own holdings. That is the only thing one node tells another unasked. The other checks
   the signature and MAY ignore it.
@@ -747,8 +753,8 @@ neforgeso/
   passed over and shown.
 - **Below `neforgeso/` there are only ordinary folders and files.** A program that writes MUST refuse links there, and opens nothing that is no ordinary file. Otherwise a prepared stick could make it write over files elsewhere.
 - `state` is written last, when everything it leads to is there, also what the changes of key in `keys` lead to. So an interrupted copy still names the old state, or none; then it is incomplete, and nothing is taken from it.
-- **A folder names one newest state per list.** If whoever writes it knows branches that contradict this state (section 4.4), `branches` holds their ends, an array of at most 100 ids like `keys`, and the folder has their states with the index and the parts of each end. Those already named there stay, as long as they
-  contradict the state. So a keeper without a network learns of a branch that only a reader with two sticks has seen. It is only a hint: each end is checked like any other state, and one that leads to nothing is passed over.
+- **A folder names one newest state per list.** If whoever writes it knows branches that contradict this state or, going on from it, each other (section 4.4), `branches` holds their ends, an array of at most 100 ids like `keys`, and the folder has their states with the index and the parts of each end. Those already named there stay, as long as they
+  contradict the state or each other. So a keeper without a network learns of a branch that only a reader with two sticks has seen. It is only a hint: each end is checked like any other state, and one that leads to nothing is passed over.
 
 The folder is complete in itself: founding records with their keys are in `signed`, so a reader can check, search and read without any network. A node can start
 from it. Whoever puts it on an ordinary web server has a mirror.
@@ -935,7 +941,7 @@ First values, to be tried in the pilot. Those marked * are the same for everybod
 | bytes sent a day | set by the operator; half of it kept for known operators |
 | works in `missing` of a pledge | 1,000 |
 | `doubts` | 100 |
-| ends in `branches` | 100 |
+| ends in `branches`, in `resumes` *, and those a reader keeps in mind | 100 |
 | `wait` | 25 seconds |
 | connection without a request | closed after 60 seconds; not the one to a gateway |
 | time to `hello` | 10 seconds |

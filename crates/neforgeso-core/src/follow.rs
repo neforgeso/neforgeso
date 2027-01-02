@@ -13,7 +13,7 @@ use crate::{
     Source,
     catalogue::{Catalogue, ContentError, PARTS_MOST},
     keys::Keys,
-    list::{KeyChange, ListError, State, read, verify},
+    list::{ENDS_MOST, KeyChange, ListError, State, read, verify},
 };
 
 /// How far ahead of the own clock a state may be dated.
@@ -44,6 +44,8 @@ pub enum Refused {
     Content(u64, ContentError),
     #[error("state {0} is signed with a key that does not belong to the list")]
     ForeignKey(u64),
+    #[error("state {0} is signed with the key of a change that does not count")]
+    VoidKey(u64),
     #[error("state {0} is of an older key, but follows one of a newer key, or the change of key names another state")]
     KeyOrder(u64),
     #[error("state {0} follows one with the number {1}")]
@@ -67,8 +69,8 @@ impl Refused {
     /// Whether the fault lies in the chain of states. Everybody sees it alike, so the state does not count, and nor does
     /// any that leads back through it.
     pub fn in_the_chain(&self) -> bool {
-        use Refused::{Earlier, Form, KeyOrder, Keys, Number, Resumes};
-        matches!(self, Form(_) | KeyOrder(_) | Number(..) | Earlier(_) | Keys(_) | Resumes(_))
+        use Refused::{Earlier, Form, KeyOrder, Keys, Number, Resumes, VoidKey};
+        matches!(self, Form(_) | VoidKey(_) | KeyOrder(_) | Number(..) | Earlier(_) | Keys(_) | Resumes(_))
     }
 
     /// Whether the content breaks a rule. Damaged or missing bytes do not: nobody goes back to an older state for them.
@@ -87,6 +89,9 @@ pub enum Outcome {
         passed: Option<Refused>,
         /// Ends of branches a contradiction had, whose entries could not be had. So nobody knows whether any got lost.
         unchecked: Vec<Sha256Hash>,
+        /// The end of a branch for which a newer state was not taken: this one is what all branches share, and the
+        /// contradiction lasts.
+        apart: Option<Sha256Hash>,
     },
     /// The source has the same state.
     Same,
@@ -95,13 +100,17 @@ pub enum Outcome {
     Behind,
     /// Two branches contradict each other. Nothing is taken; `shared` is the last state both have.
     Contradiction { other: Sha256Hash, shared: Option<Sha256Hash> },
+    /// Nothing is taken, for this reason. Said like this only if changes of key say where the reader stands all the same,
+    /// else it is an error.
+    Refused(Refused),
 }
 
 /// What following came to. `mine` is where the reader stands now, before `outcome`: a change of key can take it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Followed {
     pub outcome: Outcome,
-    /// Set if a change of key made the reader's own last state void: where it stands instead, `None` for the start.
+    /// Set if a change of key, or one of several that contradict each other, made the reader's own last state void: where it
+    /// stands instead, `None` for the start.
     pub back: Option<Option<Box<Head>>>,
 }
 
@@ -136,6 +145,11 @@ fn link(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Link, Refu
     let Some(place) = keys.place(signed.key()) else {
         // The id covers the device, not the key beside the event: another key there may be anybody's work.
         let named = signed.key().hex().parse().is_ok_and(|device: DeviceId| device == *signed.event().device());
+        if let Some(key) = keys.void(signed.key()) {
+            verify::<State>(&signed, key)?;
+            let fault = Some(Refused::VoidKey(state.number));
+            return Ok(Link { signed, state, place: 0, fault });
+        }
         return Err(if named { Refused::ForeignKey(state.number) } else { ListError::Signature("state").into() });
     };
     verify::<State>(&signed, &keys.epochs()[place].key)?;
@@ -241,7 +255,7 @@ impl<'a, S: Source> Chains<'a, S> {
 
     /// The highest number among the ends a state resumes; none if they are not as they should be.
     fn highest(&self, ends: &[Sha256Hash], state: &State, place: usize) -> Option<u64> {
-        let several = ends.len() > 1 && BTreeSet::from_iter(ends).len() == ends.len();
+        let several = (2..=ENDS_MOST).contains(&ends.len()) && BTreeSet::from_iter(ends).len() == ends.len();
         if !several || !ends.contains(&state.previous) {
             return None;
         }
@@ -262,6 +276,12 @@ impl<'a, S: Source> Chains<'a, S> {
             next = link.state.previous;
             Some((id, link))
         })
+    }
+
+    /// The newest state up to `tip` that counts: a later one at fault hides nothing of it.
+    fn newest_good(&self, tip: &Sha256Hash) -> Option<Sha256Hash> {
+        let good = self.line(tip).find(|(id, _)| matches!(self.counts.get(id), Some(Ok(_))))?.0;
+        (standing(self.source, self.keys, &good) == Ok(Some(good))).then_some(good)
     }
 
     /// Whether `tip` leads to `to`, also through a branch whose contradiction it has resolved.
@@ -307,6 +327,12 @@ impl<'a, S: Source> Chains<'a, S> {
         higher
             && self.resumed(&new.id, other)
             && self.entries(other).map_or(true, |entries| entries.without(&new.entries).next().is_none())
+    }
+
+    /// The same for a state that was only read, not taken.
+    fn settles(&self, new: &Sha256Hash, other: &Sha256Hash) -> bool {
+        self.leads_to(new, other)
+            || self.resumed(new, other) && self.head(new).is_ok_and(|new| self.covers(&new, other))
     }
 
     fn entries(&self, id: &Sha256Hash) -> Result<Catalogue, Refused> {
@@ -363,10 +389,8 @@ fn standing(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Option
             let last = next.last.expect("only the first key has none before it");
             if let Entry::Vacant(open) = counting.entry(place) {
                 let mut chains = Chains::new(source, keys);
+                // Whether one of them has a fault of its own is another question: the change counts all the same.
                 chains.load(&last, None)?;
-                if let Some(counts) = chains.counts.get(&last) {
-                    counts.clone()?;
-                }
                 open.insert(chains.line(&last).map(|(id, _)| id).collect());
             }
             if counting[&place].contains(&id) {
@@ -380,8 +404,15 @@ fn standing(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Option
 
 /// Reads a state that was taken before, with its entries.
 pub fn head(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Head, Refused> {
-    link(source, keys, id)?;
-    taken(source, id)
+    match link(source, keys, id)?.fault {
+        Some(fault) => Err(fault),
+        None => taken(source, id),
+    }
+}
+
+/// Whether the changes of key let a state count.
+pub fn stands(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> bool {
+    standing(source, keys, id).is_ok_and(|stands| stands == Some(*id))
 }
 
 /// Reads a state the reader took before, when other keys may have counted: only the hashes are checked.
@@ -425,7 +456,8 @@ pub fn follow(
 }
 
 /// Compares each of `tips` with the reader's own state, as [`follow`] does. What they share is read and checked once: there
-/// may be many branches of a list with a long history.
+/// may be many branches of a list with a long history. Those that go on from it are compared with each other, too: the
+/// contradiction is then between them.
 pub fn follow_each(
     source: &impl Source,
     keys: &Keys,
@@ -434,7 +466,79 @@ pub fn follow_each(
     now_ms: u64,
 ) -> Vec<Result<Followed, Refused>> {
     let mut chains = Chains::new(source, keys);
-    tips.iter().map(|tip| follow_in(&mut chains, true, Some(mine), &[], tip, now_ms)).collect()
+    let mut all: Vec<_> = tips.iter().map(|tip| follow_in(&mut chains, true, Some(mine), &[], tip, now_ms)).collect();
+    // Those the reader could take one by one contradict each other if they part later.
+    let on: Vec<(usize, Sha256Hash)> = (all.iter().enumerate())
+        .filter(|(_, found)| match found {
+            Ok(followed) => matches!(followed.outcome, Outcome::Taken { .. }),
+            Err(why) => why.breaks_a_rule(),
+        })
+        .filter_map(|(at, _)| Some((at, chains.newest_good(&tips[at])?)))
+        .collect();
+    for (nth, (one, a)) in on.iter().enumerate() {
+        for (other, b) in &on[nth + 1..] {
+            if a == b || chains.settles(a, b) || chains.settles(b, a) {
+                continue;
+            }
+            let shared = chains.shared(a, b);
+            for (at, other) in [(*one, tips[*other]), (*other, tips[*one])] {
+                if !matches!(all[at], Ok(Followed { outcome: Outcome::Contradiction { .. }, .. })) {
+                    all[at] = Ok(Followed { outcome: Outcome::Contradiction { other, shared }, back: None });
+                }
+            }
+        }
+    }
+    all
+}
+
+/// Two changes of key contradict each other: whoever has a state of the keys before goes to what the states of all of them
+/// go on from, forward or back. Whoever has one of the new keys stays.
+fn in_dispute(source: &impl Source, keys: &Keys, mine: &Head, now_ms: u64) -> Result<Followed, Refused> {
+    let stays = Followed { outcome: Outcome::Refused(Refused::KeysDisputed), back: None };
+    if keys.place(mine.signed.key()).is_none() && keys.void(mine.signed.key()).is_none() {
+        return Ok(stays);
+    }
+    // What is missing shows nothing.
+    let Ok(before) = before_dispute(source, keys) else { return Ok(stays) };
+    let Some(before) = before else { return Ok(Followed { back: Some(None), ..stays }) };
+    let mut chains = Chains::new(source, keys);
+    if chains.load(&before, None).and_then(|()| chains.load(&mine.id, None)).is_err() {
+        return Ok(stays);
+    }
+    // Back to the newest one before the own state that all of them let count, and from there on as far as they go together.
+    let counting: BTreeSet<Sha256Hash> = chains.line(&before).map(|(id, _)| id).collect();
+    let undisputed = keys.undisputed();
+    let line: Vec<Sha256Hash> = chains.line(&mine.id).map(|(id, _)| id).filter(|id| counting.contains(id)).collect();
+    let mut base = None;
+    for (at, id) in line.iter().enumerate() {
+        // One at fault is no good one, and somebody who comes from before it would not take it.
+        let good = head(source, keys, id).and_then(|this| {
+            chains.counts[id].clone()?;
+            if let Some(previous) = line.get(at + 1) {
+                let previous = head(source, keys, previous)?;
+                follow(source, &undisputed, Some(&previous), &[], id, now_ms)?;
+            }
+            Ok(this)
+        });
+        match good {
+            Ok(this) => base = Some(this),
+            Err(why) if why.breaks_a_rule() || why.in_the_chain() => continue,
+            // What is missing shows nothing, and the own state was good when it was taken.
+            Err(_) if *id == mine.id => base = Some(mine.clone()),
+            Err(_) => return Ok(stays),
+        }
+        break;
+    }
+    let back = base.as_ref().map(|base| base.id) != Some(mine.id);
+    let followed = follow(source, &undisputed, base.as_ref(), &[], &before, now_ms);
+    let back = back.then(|| base.map(Box::new));
+    Ok(match followed.map(|followed| followed.outcome) {
+        Ok(Outcome::Taken { head, unchecked, .. }) => {
+            let passed = Some(Refused::KeysDisputed);
+            Followed { outcome: Outcome::Taken { head, passed, unchecked, apart: None }, back }
+        }
+        _ => Followed { back, ..stays },
+    })
 }
 
 /// The newest state that the states of all changes of key in dispute go on from: what stood before stays valid.
@@ -472,10 +576,12 @@ fn follow_in<S: Source>(
 ) -> Result<Followed, Refused> {
     let (source, keys) = (chains.source, chains.keys);
     if !keys.disputed.is_empty() {
+        if let Some(mine) = mine {
+            return if whole { Err(Refused::KeysDisputed) } else { in_dispute(source, keys, mine, now_ms) };
+        }
         // Whoever has nothing yet takes what stood before.
-        let before = if mine.is_none() { before_dispute(source, keys)? } else { None };
-        let Some(before) = before else { return Err(Refused::KeysDisputed) };
-        let mut followed = follow(source, &keys.undisputed(), None, others, &before, now_ms)?;
+        let Some(before) = before_dispute(source, keys)? else { return Err(Refused::KeysDisputed) };
+        let mut followed = follow(source, &keys.undisputed(), None, &[], &before, now_ms)?;
         if let Outcome::Taken { passed, .. } = &mut followed.outcome {
             *passed = Some(Refused::KeysDisputed);
         }
@@ -490,16 +596,53 @@ fn follow_in<S: Source>(
             back = Some(base.clone().map(Box::new));
         }
     }
-    let done = |outcome| Ok(Followed { outcome, back: back.clone() });
+    // Whatever the source has to say: the own state does not count any more.
+    match follow_from(chains, whole, base, others, tip, now_ms) {
+        Ok(outcome) => Ok(Followed { outcome, back }),
+        Err(why) if back.is_some() && !whole => Ok(Followed { outcome: Outcome::Refused(why), back }),
+        Err(why) => Err(why),
+    }
+}
+
+/// The same for a reader whose own state `base` counts.
+fn follow_from<S: Source>(
+    chains: &mut Chains<S>,
+    whole: bool,
+    base: Option<Head>,
+    others: &[Sha256Hash],
+    tip: &Sha256Hash,
+    now_ms: u64,
+) -> Result<Outcome, Refused> {
+    let (source, keys) = (chains.source, chains.keys);
     if base.as_ref().is_some_and(|base| base.id == *tip) {
-        return done(Outcome::Same);
+        return Ok(Outcome::Same);
     }
     let old = |place: usize| place + 1 < keys.epochs().len();
-    let void = old(link(source, keys, tip)?.place) && standing(source, keys, tip)? != Some(*tip);
+    let first = link(source, keys, tip)?;
+    let void = |id: &Sha256Hash, link: &Link| -> Result<bool, Refused> {
+        let beaten = matches!(link.fault, Some(Refused::VoidKey(_)));
+        Ok(beaten || old(link.place) && standing(source, keys, id)? != Some(*id))
+    };
+    let mut is_void = void(tip, &first)?;
+    if !is_void {
+        // The same if it has a fault, and such a state comes before a good one.
+        chains.load(tip, base.as_ref().filter(|_| others.is_empty() && !whole))?;
+        for (id, link) in chains.line(tip).filter(|_| !whole) {
+            is_void = void(&id, link)?;
+            if is_void || chains.counts[&id].is_ok() {
+                break;
+            }
+        }
+    }
+    let void = is_void;
+    if void && !whole && keys.epochs().len() == 1 {
+        // No change counts, so none says where to go on.
+        return Err(Refused::VoidKey(first.state.number));
+    }
     // What stands instead of a void state is the one the newest change of key names.
     let instead = keys.newest().last.filter(|last| void && !whole && *last != keys.list());
     if void && instead.is_none() || instead.is_some() && instead == base.as_ref().map(|base| base.id) {
-        return done(Outcome::Behind);
+        return Ok(Outcome::Behind);
     }
     let tip = instead.as_ref().unwrap_or(tip);
     // To find where branches part, all of them are needed down to there.
@@ -514,7 +657,7 @@ fn follow_in<S: Source>(
     if let Some(id) = top.filter(|id| old(chains.links[id].place)) {
         top = standing(source, keys, &id)?;
     }
-    let behind = |passed: Option<Refused>| passed.map_or_else(|| done(Outcome::Behind), Err);
+    let behind = |passed: Option<Refused>| passed.map_or_else(|| Ok(Outcome::Behind), Err);
     let Some(top) = top else { return behind(passed) };
 
     // From which state on the new one is compared: the own one, or the last one before the branches parted.
@@ -531,37 +674,34 @@ fn follow_in<S: Source>(
         parted = Some(base.id);
         let shared = chains.shared(&base.id, &top);
         if !chains.resumed(&top, &base.id) {
-            return done(Outcome::Contradiction { other: top, shared });
+            return Ok(Outcome::Contradiction { other: top, shared });
         }
         before = shared.map(|id| chains.head(&id)).transpose()?;
     }
 
-    // The ends of branches that a refused state was to join. Whoever stands before they part takes none of them.
-    let counting = |end: &Sha256Hash| {
-        let place = chains.links.get(end).filter(|_| chains.counts.get(end).is_some_and(Result::is_ok))?.place;
-        (!old(place) || standing(source, keys, end) == Ok(Some(*end))).then_some(*end)
-    };
+    // The ends of all branches the reader knows, and of those that a refused state was to join. Whoever stands before they
+    // part takes none of them, but what all of them lead to.
+    let counting = |end: &Sha256Hash| chains.newest_good(end).filter(|good| good == end);
     let named = |state: &State| -> Vec<Sha256Hash> {
         let ends = state.resumes.iter().flatten().filter(|_| base.is_some() && !whole);
         ends.filter_map(counting).collect()
     };
     let faulty = chains.line(tip).take_while(|(id, _)| chains.counts[id].is_err());
-    let mut refused_ends: Vec<Sha256Hash> = faulty.flat_map(|(_, link)| named(&link.state)).collect();
-    let mut kept_out = None;
+    let mut ends: Vec<Sha256Hash> = others.iter().filter_map(|end| chains.newest_good(end)).collect();
+    ends.extend(faulty.flat_map(|(_, link)| named(&link.state)));
+    let mut apart = None;
     let line: Vec<Sha256Hash> = chains.line(&top).map(|(id, _)| id).collect();
     for id in line.iter().take_while(|id| before.as_ref().is_none_or(|before| before.id != **id)) {
-        let unsettled = |settled: &dyn Fn(&Sha256Hash) -> bool| {
-            let own = parted.iter().map(|own| (own, top)).chain(others.iter().map(|other| (other, *other)));
-            let (branch, other) = own.into_iter().find(|(branch, _)| !settled(branch))?;
-            Some(Outcome::Contradiction { other, shared: chains.shared(id, branch) })
-        };
-        if let Some(contradiction) = unsettled(&|branch| chains.resumed(id, branch)) {
-            return done(contradiction);
+        let contradiction = |other, branch| Outcome::Contradiction { other, shared: chains.shared(id, branch) };
+        if let Some(own) = parted.as_ref().filter(|own| !chains.resumed(id, own)) {
+            return Ok(contradiction(top, own));
         }
-        let apart = |end: &&Sha256Hash| !chains.leads_to(id, end) && !chains.leads_to(end, id);
-        if let Some(end) = refused_ends.iter().find(apart) {
-            // What stood before they parted may still be taken.
-            kept_out.get_or_insert(Outcome::Contradiction { other: *end, shared: chains.shared(id, end) });
+        // What a branch leads to by `previous` is no entry from a branch. All others have to be settled. Two resolutions of
+        // the same contradiction lead to both of its branches: what is taken must not depend on which one is seen first.
+        let goes_on = |end: &Sha256Hash| chains.line(end).any(|(before, _)| before == *id);
+        let settled: Vec<&Sha256Hash> = ends.iter().filter(|end| !goes_on(end)).collect();
+        if let Some(end) = settled.iter().find(|end| !chains.resumed(id, end)) {
+            apart.get_or_insert((**end, contradiction(**end, end)));
             continue;
         }
         // A later state repairs the date of those before it. But nobody goes back for it: else a thief could put states for
@@ -571,12 +711,15 @@ fn follow_in<S: Source>(
             return Err(Refused::Future(state.number));
         }
         let checked = chains.head(id).and_then(|new| {
-            if let Some(contradiction) = unsettled(&|branch| chains.covers(&new, branch)) {
-                return Ok(contradiction);
+            if let Some(own) = parted.as_ref().filter(|own| !chains.covers(&new, own)) {
+                return Ok(Err((top, contradiction(top, own))));
+            }
+            if let Some(end) = settled.iter().find(|end| !chains.covers(&new, end)) {
+                return Ok(Err((**end, contradiction(**end, end))));
             }
             let mut unchecked = chains.check(&new, before.as_ref())?;
             // That an end leads to a branch says nothing about whether that end still had all of its works.
-            for branch in parted.iter().chain(others) {
+            for branch in parted.iter().chain(settled) {
                 match chains.entries(branch) {
                     Ok(entries) => {
                         if let Some(gone) = entries.without(&new.entries).next() {
@@ -587,18 +730,24 @@ fn follow_in<S: Source>(
                     Err(_) => unchecked.push(*branch),
                 }
             }
-            Ok(Outcome::Taken { head: Box::new(new), passed: passed.clone(), unchecked })
+            Ok(Ok((new, unchecked)))
         });
         match checked {
-            Ok(outcome) => return done(outcome),
+            Ok(Ok((new, unchecked))) => {
+                let apart = apart.map(|(end, _)| end);
+                return Ok(Outcome::Taken { head: Box::new(new), passed, unchecked, apart });
+            }
+            Ok(Err(found)) => {
+                apart.get_or_insert(found);
+            }
             Err(why) if why.breaks_a_rule() => {
-                refused_ends.extend(named(state));
+                ends.extend(named(state));
                 passed = passed.or(Some(why));
             }
             Err(why) => return Err(why),
         }
     }
-    kept_out.map_or_else(|| behind(passed), done)
+    apart.map_or_else(|| behind(passed), |(_, contradiction)| Ok(contradiction))
 }
 
 /// The ends of the branches these states stand in, with their numbers: those that none of the others leads to.

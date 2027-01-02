@@ -854,7 +854,7 @@ fn check_list(folder: &Folder, list: &Sha256Hash, known: &Known) -> Checked {
         };
         // From the start, so that every state is read.
         let followed = follow::follow(folder, &keys, None, &[], &tip, now_ms())?;
-        let Outcome::Taken { head, passed, unchecked } = followed.outcome else {
+        let Outcome::Taken { head, passed, unchecked, .. } = followed.outcome else {
             return Err(Error::msg("a change of key made the state void"));
         };
         checked.state = Some((head.state.number, head.signed.event().time.wall_ms));

@@ -354,7 +354,7 @@ fn a_second_branch_is_a_contradiction() {
 
 fn taken(followed: Followed) -> (Head, Option<Refused>) {
     match followed.outcome {
-        Outcome::Taken { head, passed, unchecked } if unchecked.is_empty() => (*head, passed),
+        Outcome::Taken { head, passed, unchecked, apart: None } if unchecked.is_empty() => (*head, passed),
         other => panic!("{other:?}"),
     }
 }
@@ -622,9 +622,40 @@ fn many_branches_at_once() {
     tips.push(after_lost.id);
     let found = neforgeso_core::follow::follow_each(&w.all, &w.keys(), &mine, &tips, NOW);
     let alone: Vec<_> = tips.iter().map(|tip| w.follow(Some(&mine), tip)).collect();
-    assert_eq!(found, alone);
-    let said: Vec<&str> = found.iter().take(6).map(said).collect();
+    // Two that go on from the own state and part later contradict each other; nobody sees that in one of them alone.
+    for (at, other) in [(1, next.id), (3, bad)] {
+        let apart = Outcome::Contradiction { other, shared: Some(mine.id) };
+        assert_eq!(found[at], Ok(Followed { outcome: apart, back: None }));
+    }
+    let same = |at: &usize| ![1, 3].contains(at);
+    for at in (0..tips.len()).filter(same) {
+        assert_eq!(found[at], alone[at]);
+    }
+    let said: Vec<&str> = alone.iter().take(6).map(said).collect();
     assert_eq!(said, ["refused", "refused", "behind", "taken", "same", "contradiction"]);
+    tips.remove(3);
+    let without = neforgeso_core::follow::follow_each(&w.all, &w.keys(), &mine, &tips, NOW);
+    assert_eq!(without[1], alone[1]);
+}
+
+/// A state joins at most 100 ends. Whoever knows more signs several, one after the other (protocol, 4.4).
+#[test]
+fn at_most_100_ends_are_joined_at_once() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let ends: Vec<Head> = (0..101).map(|n| w.publish(1, Some(&one), &["a", &format!("{n}")])).collect();
+    let names: Vec<String> = ["a".into()].into_iter().chain((0..101).map(|n| n.to_string())).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let too_many = w.join(&ends[0], &ends[1..].iter().collect::<Vec<_>>(), &names);
+    assert_eq!(w.follow(Some(&ends[0]), &too_many.id), Err(Refused::Resumes(3)));
+    let first = w.join(&ends[0], &ends[1..100].iter().collect::<Vec<_>>(), &names[..101]);
+    assert_eq!(w.take(Some(&ends[1]), &first.id), first);
+    let last = w.join(&first, &[&ends[100]], &names);
+    for mine in [&ends[0], &ends[1], &ends[100], &first] {
+        let others: Vec<_> = ends.iter().map(|end| end.id).filter(|id| *id != mine.id).collect();
+        let outcome = w.follow_knowing(mine, &others, &last);
+        assert!(matches!(outcome, Outcome::Taken { head, apart: None, .. } if *head == last));
+    }
 }
 
 /// The first states already contradict each other, and the key was changed afterwards.
@@ -703,11 +734,16 @@ fn a_planned_change_beats_an_emergency() {
     let followed = w.follow(Some(&thief), &two.id).unwrap();
     assert_eq!(followed.back, Some(Some(Box::new(one.clone()))));
     assert!(matches!(followed.outcome, Outcome::Taken { head, .. } if *head == two));
-    assert_eq!(w.follow(Some(&two), &thief.id), Err(Refused::ForeignKey(2)));
+    // The state of the key that was beaten is void, like one of an old key.
+    assert_eq!(w.follow(Some(&two), &thief.id).unwrap().outcome, Outcome::Behind);
+    assert_eq!(w.take(None, &thief.id), one);
     // Two planned ones: the list stands still.
     w.change_after(&start, 2, Some(1), 5, 6, Some(&one));
     assert_eq!(w.keys().disputed.len(), 2);
-    assert_eq!(w.follow(Some(&one), &two.id), Err(Refused::KeysDisputed));
+    assert_eq!(
+        w.follow(Some(&one), &two.id).unwrap(),
+        Followed { outcome: Outcome::Refused(Refused::KeysDisputed), back: None }
+    );
 }
 
 #[test]
@@ -720,7 +756,7 @@ fn changes_that_do_not_count() {
     w.change_after(&start, 1, Some(1), 3, 4, Some(&one));
     w.change_after(&start, 2, Some(9), 3, 4, Some(&one));
     w.change_after(&start, 2, Some(1), 1, 4, Some(&one));
-    assert_eq!(w.keys(), start);
+    assert_eq!((w.keys().epochs(), &w.keys().disputed), (start.epochs(), &vec![]));
     // Before the first state.
     w.change_after(&start, 2, Some(1), 3, 4, None);
     let first = w.publish(3, None, &["b"]);
@@ -953,6 +989,7 @@ fn said(result: &Result<Followed, Refused>) -> &'static str {
             Outcome::Same => "same",
             Outcome::Behind => "behind",
             Outcome::Contradiction { .. } => "contradiction",
+            Outcome::Refused(_) => "refused",
         },
     }
 }
@@ -1061,12 +1098,13 @@ fn write_vectors() {
     let begin = w.keys();
     let emergency = [w.change_after(&begin, 2, None, 7, 8, Some(&two))];
     let after = w.publish(7, Some(&two), &["a", "b", "c", "e"]);
+    let thief = after.clone();
     case("an emergency takes a reader back", Some(&three), after.id, (none, &emergency), "taken");
     let planned = [emergency[0], w.change_after(&begin, 2, Some(1), 3, 4, Some(&three))];
     let next = w.publish(3, Some(&three), &["a", "b", "c", "d", "f"]);
     case("a planned change beats an emergency", Some(&after), next.id, (&emergency, &planned), "taken");
     case("a planned change", Some(&three), next.id, (none, &planned), "taken");
-    case("the old key goes on after the change", Some(&next), after.id, (&planned, &planned), "refused");
+    case("the key of an emergency that was beaten goes on", Some(&next), after.id, (&planned, &planned), "behind");
     let old = w.forge(1, &three, &three.entries.clone(), |_| ());
     case("the list's first key goes on after the change", Some(&next), old, (&planned, &planned), "behind");
     let known = Keys::read(&w.all, &w.founding.id(), &planned, &BTreeSet::new()).unwrap().2;
@@ -1247,6 +1285,291 @@ fn write_vectors() {
     (right.status, right.since) = ("unknown".into(), Some(9));
     let later = w.forge(1, &one, &later, |_| ());
     case("any number in `since` of a right that is not cleared", Some(&one), later, start, "taken");
+
+    // Branches the reader knows, and stands before (4.4): it goes on to what all of them share, whichever it sees first.
+    let mut known = |name: &str,
+                     mine: Option<&Head>,
+                     tip: Sha256Hash,
+                     others: &[Sha256Hash],
+                     (before, now): (&[Sha256Hash], &[Sha256Hash]),
+                     expect: &str,
+                     (takes, back): (Option<Sha256Hash>, Option<Sha256Hash>)| {
+        let mut case = json!({"name": name, "mine": mine.map(|h| h.id), "tip": tip, "changes_before": before, "changes": now,
+            "expect": expect});
+        if !others.is_empty() {
+            case["others"] = json!(others);
+        }
+        if let Some(takes) = takes {
+            case["takes"] = json!(takes);
+        }
+        if let Some(back) = back {
+            case["back"] = json!(back);
+        }
+        cases.push(case);
+    };
+    let [p, q] = &fork;
+    let to_two = (Some(two.id), None);
+    known(
+        "the branches part later, and the reader goes on to there",
+        Some(&one),
+        p.id,
+        &[q.id],
+        start,
+        "taken",
+        to_two,
+    );
+    known("the same, and the other branch comes first", Some(&one), q.id, &[p.id], start, "taken", to_two);
+    known("the same, and the source stands where they part", Some(&one), two.id, &[p.id, q.id], start, "taken", to_two);
+    known("the reader stands where the branches part", Some(&two), p.id, &[q.id], start, "contradiction", (None, None));
+    let all = [q.id, branch.id];
+    known("a third branch parts where the reader stands", Some(&one), p.id, &all, start, "contradiction", (None, None));
+    for (name, tip, other) in [
+        ("two resolutions are known, seen from before the branches part", on.id, there.id),
+        ("the same, and the other resolution comes first", there.id, on.id),
+    ] {
+        known(name, Some(&one), tip, &[other], start, "contradiction", (None, None));
+    }
+    // A state at fault after the end of a branch hides nothing of the branch.
+    let hidden = w.forge(1, q, &q.entries, |s| s.number = 9);
+    known("the other branch ends with a fault of the chain", Some(&one), p.id, &[hidden], start, "taken", to_two);
+    known("the same, and it comes first", Some(&one), hidden, &[p.id], start, "taken", to_two);
+    let bad = w.forge(1, &two, &works(&["a"]), |_| ());
+    let bad = neforgeso_core::follow::head(&w.all, &begin, &bad).unwrap();
+    let names = ["a", "b", "c"];
+    let parted = [w.publish(1, Some(&bad), &[&names[..], &["s"]].concat()), w.publish(1, Some(&bad), &names)];
+    known(
+        "the branches part at a faulty state, and the one before it is taken",
+        Some(&one),
+        parted[0].id,
+        &[parted[1].id],
+        start,
+        "taken",
+        to_two,
+    );
+
+    // An end that was joined while nobody had its entries, and then they turn up (4.4).
+    let gone = w.publish(1, Some(&two), &["a", "b", "c", "t"]);
+    let names = ["a", "b", "c", "d"];
+    let joined = w.forge(1, &three, &three.entries, |s| s.resumes = Some(vec![three.id, gone.id]));
+    let joined = neforgeso_core::follow::head(&w.all, &begin, &joined).unwrap();
+    let lacks = w.publish(1, Some(&joined), &names);
+    known(
+        "the entries of an end turn up, and the next state lacks one",
+        Some(&joined),
+        lacks.id,
+        &[gone.id],
+        start,
+        "refused",
+        (None, None),
+    );
+    let has = w.publish(1, Some(&lacks), &["a", "b", "c", "d", "t"]);
+    known(
+        "the entries of an end turn up, and a later state has them",
+        Some(&joined),
+        has.id,
+        &[gone.id],
+        start,
+        "taken",
+        (None, None),
+    );
+
+    // The state of a key whose change does not count is void (4.3, 4.5).
+    let to_three = (Some(three.id), None);
+    let beaten: (&[Sha256Hash], &[Sha256Hash]) = (none, &planned);
+    known(
+        "the key of a beaten emergency signed the newest state, and a reader comes new",
+        None,
+        thief.id,
+        &[],
+        beaten,
+        "taken",
+        to_three,
+    );
+    known(
+        "the key of a beaten emergency signed the newest state, and the reader is behind",
+        Some(&one),
+        thief.id,
+        &[],
+        beaten,
+        "taken",
+        to_three,
+    );
+    known(
+        "the reader took a state of the beaten emergency",
+        Some(&thief),
+        thief.id,
+        &[],
+        (&emergency, &planned),
+        "taken",
+        (Some(three.id), Some(two.id)),
+    );
+    let foreign = w.forge(9, &thief, &thief.entries, |_| ());
+    known(
+        "the same, and the newest state has a foreign key",
+        Some(&thief),
+        foreign,
+        &[],
+        (&emergency, &planned),
+        "refused",
+        (None, Some(two.id)),
+    );
+    let on = w.forge(3, &thief, &thief.entries, |s| s.keys = Some(planned[1]));
+    known("the new key goes on from a state of the beaten emergency", Some(&one), on, &[], beaten, "taken", to_three);
+
+    // A change whose last state is none of this list does not count (4.5).
+    let stranger = w.forge(9, &two, &two.entries, |_| ());
+    let stranger = neforgeso_core::follow::taken(&w.all, &stranger).unwrap();
+    let wrong = w.change_after(&begin, 2, None, 11, 12, Some(&stranger));
+    known(
+        "a change names a last state with a foreign key",
+        Some(&one),
+        three.id,
+        &[],
+        (none, &[wrong]),
+        "taken",
+        (None, None),
+    );
+    let void = w.forge(11, &stranger, &stranger.entries, |s| s.keys = Some(wrong));
+    known(
+        "a state of that change, and no change counts",
+        Some(&one),
+        void,
+        &[],
+        (none, &[wrong]),
+        "refused",
+        (None, None),
+    );
+    known(
+        "a state of that change, and another change counts",
+        Some(&one),
+        void,
+        &[],
+        (none, &[wrong, planned[1]]),
+        "taken",
+        to_three,
+    );
+    let other = w.forge(1, &two, &two.entries, |s| s.list = Sha256Hash::of(b"another list"));
+    let other = neforgeso_core::follow::taken(&w.all, &other).unwrap();
+    let wrong = w.change_after(&begin, 2, Some(1), 13, 14, Some(&other));
+    known(
+        "a change names a last state of another list",
+        Some(&one),
+        three.id,
+        &[],
+        (none, &[wrong]),
+        "taken",
+        (None, None),
+    );
+    let wrong = w.change_after(&begin, 2, Some(1), 15, 16, Some(&Head { id: planned[1], ..three.clone() }));
+    known(
+        "a change names as its last state what is none",
+        Some(&one),
+        three.id,
+        &[],
+        (none, &[wrong]),
+        "taken",
+        (None, None),
+    );
+    let wrong = w.change_after(&begin, 2, Some(1), 17, 18, Some(&thief));
+    known(
+        "a change names a last state of a beaten emergency",
+        Some(&one),
+        three.id,
+        &[],
+        (none, &[emergency[0], wrong]),
+        "taken",
+        to_two,
+    );
+    let lost = w.publish(1, Some(&three), &["a", "b", "c", "d", "u"]);
+    let missing = w.change_after(&begin, 2, Some(1), 19, 20, Some(&lost));
+    known(
+        "the last state a change names cannot be had",
+        Some(&one),
+        three.id,
+        &[],
+        (none, &[missing]),
+        "refused",
+        (None, None),
+    );
+
+    // Two changes that contradict each other: every reader goes to what both let count (4.5, rule 4).
+    let early = w.change_after(&begin, 2, Some(1), 21, 22, Some(&two));
+    let both = [planned[1], early];
+    let four = w.publish(1, Some(&three), &["a", "b", "c", "d", "v"]);
+    let to = |back: &Head| (None, Some(back.id));
+    known(
+        "two changes let different states count, and the reader has a later one",
+        Some(&four),
+        next.id,
+        &[],
+        (none, &both),
+        "refused",
+        to(&two),
+    );
+    known(
+        "the same, and the reader knew the one change before",
+        Some(&three),
+        next.id,
+        &[],
+        (&planned[1..], &both),
+        "refused",
+        to(&two),
+    );
+    known(
+        "the same, and the reader knew the other change before",
+        Some(&two),
+        next.id,
+        &[],
+        (&both[1..], &both),
+        "refused",
+        (None, None),
+    );
+    known("the same, and the reader is behind", Some(&one), next.id, &[], (none, &both), "taken", to_two);
+    known("the same, and a reader comes new", None, next.id, &[], (none, &both), "taken", to_two);
+    known(
+        "the same, and the reader has a state of a new key",
+        Some(&next),
+        next.id,
+        &[],
+        (&planned[1..], &both),
+        "refused",
+        (None, None),
+    );
+    // What both let count ends with a resolution that lost a work of a branch: nobody goes there.
+    let robbed = w.publish(1, Some(&two), &["a", "b", "lost in a resolution"]);
+    let lossy = w.forge(1, &three, &three.entries, |s| s.resumes = Some(vec![three.id, robbed.id]));
+    let lossy = neforgeso_core::follow::head(&w.all, &begin, &lossy).unwrap();
+    let later = w.publish(1, Some(&lossy), &["a", "b", "c", "lost in a resolution"]);
+    let (short, long) = (
+        w.change_after(&begin, 2, Some(1), 23, 24, Some(&lossy)),
+        w.change_after(&begin, 2, Some(1), 25, 26, Some(&later)),
+    );
+    let (both, back) = ([short, long], (None, Some(three.id)));
+    let name = "both changes let a resolution count that lost a work";
+    known(name, Some(&later), later.id, &[], (none, &both), "refused", back);
+    let name = "the same, and the reader knew the one change before";
+    known(&format!("{name}, with a resolution"), Some(&lossy), later.id, &[], (&both[..1], &both), "refused", back);
+    known(
+        "the same, and the reader comes from before the resolution",
+        Some(&three),
+        later.id,
+        &[],
+        (none, &both),
+        "refused",
+        (None, None),
+    );
+    let gone = [planned[1], missing];
+    known(
+        "one of two changes names a last state that cannot be had",
+        Some(&four),
+        next.id,
+        &[],
+        (none, &gone),
+        "refused",
+        (None, None),
+    );
+    w.all.0.remove(&lost.id);
+
     for case in &mut cases {
         match case["name"].as_str().unwrap() {
             "an emergency takes a reader back" | "a planned change beats an emergency" => case["back"] = json!(two.id),
@@ -1290,7 +1613,7 @@ fn write_vectors() {
     let about = "What a reader of the list that stands at `mine` does with the state `tip`, once it knows `changes` \
         (protocol, 4.3 to 4.6). `back`: where changes of key take it first. `bytes` are texts, hashed as they are; `signed` are objects, \
         named by the id of their event. `finals`: changes the reader has followed for so long that they are final. \
-        `others`: ends of branches the reader knows that contradict `mine`. `takes`: the state taken, if it is not `tip`.";
+        `others`: ends of other branches the reader knows. `takes`: the state taken, if it is not `tip`.";
     let file = json!({"about": about, "v": 0, "now_ms": NOW, "list": w.founding.id(), "cases": cases, "signed": signed,
         "bytes": bytes});
     fs::write(VECTORS, serde_json::to_string_pretty(&file).unwrap() + "\n").unwrap();
