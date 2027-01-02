@@ -21,7 +21,7 @@ use neforgeso_core::{
 const MAX_POINTER: u64 = 1 << 20;
 
 /// How many branches of a list a folder names at most (protocol, 11).
-const MAX_BRANCHES: usize = 100;
+const MAX_BRANCHES: usize = neforgeso_core::list::ENDS_MOST;
 
 /// Why the folder could not be read or written.
 #[derive(Debug, thiserror::Error)]
