@@ -155,6 +155,10 @@ pub fn read<T: Kind>(json: &[u8], id: &Sha256Hash) -> Result<(Signed, T), ListEr
 /// How many ends of branches one state resolves at most, and how many of a list a reader keeps in mind (protocol, 4.4).
 pub const ENDS_MOST: usize = 100;
 
+/// How many states a list may have: as many as its newest one leads to by `previous` or `resumes`, itself counted
+/// (protocol, 4.3).
+pub const STATES_MOST: usize = 10_000;
+
 /// Whether no number is below 0, also in members that are not known. That it is whole and not too large is part of the
 /// canonical form.
 fn whole_numbers(signed: &Signed) -> bool {

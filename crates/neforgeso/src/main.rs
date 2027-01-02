@@ -14,7 +14,9 @@ use kernoid_runtime::{
     error::{Context, Result},
     system,
 };
-use neforgeso_service::{Added, Became, Book, Condition, Details, Library, NewKey, Report, Secrets, Shelf, Works};
+use neforgeso_service::{
+    Added, Became, Book, Condition, Details, Library, NewKey, Report, STATES_MOST, Secrets, Shelf, Works,
+};
 
 commands! {
     /// The library that does not forget. An early version: later ones may not read its catalogues any more.
@@ -121,8 +123,13 @@ commands! {
             #[arg(long)]
             catalogue: Option<Sha256Hash>,
         },
+        /// Shorten a catalogue that has many states: it goes on from its first one, with a new key and all its works. Asks for the recovery code, or reads it from a pipe.
+        Shorten,
     }
 }
+
+/// From how many states on the keeper is told that a catalogue has to be shortened.
+const ALMOST_FULL: usize = STATES_MOST / 10 * 9;
 
 fn main() -> ExitCode {
     let mut arguments: Vec<_> = std::env::args_os().skip(1).collect();
@@ -195,6 +202,11 @@ fn run(nefo: Nefo) -> Result<bool> {
         Command::Publish { resolve: false } => {
             let (number, count) = library.publish()?;
             println!("State {number} is signed: {}.", works(count));
+            let states = library.states()?;
+            if states >= ALMOST_FULL {
+                println!("The catalogue has {states} states, and it can have {STATES_MOST}. To make room,");
+                println!("shorten it: `nefo key shorten`. It changes the key and needs the recovery code.");
+            }
             Ok(true)
         }
         Command::Publish { resolve: true } => {
@@ -294,15 +306,9 @@ fn run(nefo: Nefo) -> Result<bool> {
         }
         Command::Serve { .. } | Command::Openapi => unreachable!("done above"),
         Command::Key { command: Key::Change { emergency, last, catalogue } } => {
-            let code = if io::stdin().is_terminal() {
-                ask_for_code()?
-            } else {
-                let mut code = String::new();
-                io::stdin().take(1000).read_to_string(&mut code).context("the recovery code cannot be read")?;
-                code
-            };
+            let code = code()?;
             let new = library.change_key(catalogue, &code, emergency, last)?;
-            let planned = new.planned;
+            let (planned, shortens) = (new.planned, new.shortens());
             put_to_use(&library, new)
                 .context("the key was NOT changed. Keep the old recovery code; the one shown here is void")?;
             println!(
@@ -312,10 +318,40 @@ fn run(nefo: Nefo) -> Result<bool> {
             if !planned {
                 println!("This is an emergency: if somebody still has the old key and the old code, theirs wins.");
             }
-            println!("Now sign a state with it: `nefo publish`. Then bring it to the copies: `nefo copy`.");
+            if shortens {
+                sign_shortened(&library)?;
+            } else {
+                println!("Now sign a state with it: `nefo publish`. Then bring it to the copies: `nefo copy`.");
+            }
+            Ok(true)
+        }
+        Command::Key { command: Key::Shorten } => {
+            let new = library.shorten(&code()?)?;
+            put_to_use(&library, new)
+                .context("the catalogue was NOT shortened. Keep the old recovery code; the one shown here is void")?;
+            sign_shortened(&library)?;
             Ok(true)
         }
     }
+}
+
+/// Signs the state that follows the shortening of a catalogue: nobody should see the change without all works.
+fn sign_shortened(library: &Library) -> Result<()> {
+    let (number, count) = library.publish().context(
+        "the key was changed, but no state is signed yet. Do that before you copy the catalogue: `nefo publish`",
+    )?;
+    println!("The catalogue goes on from an early state, and has room again.");
+    println!("State {number} is signed: {}. Bring it to the copies: `nefo copy`.", works(count));
+    Ok(())
+}
+
+fn code() -> Result<String> {
+    if io::stdin().is_terminal() {
+        return ask_for_code();
+    }
+    let mut code = String::new();
+    io::stdin().take(1000).read_to_string(&mut code).context("the recovery code cannot be read")?;
+    Ok(code)
 }
 
 /// Names a few of the hints; a book can have hundreds of the same kind.

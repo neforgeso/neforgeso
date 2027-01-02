@@ -800,6 +800,8 @@ fn a_lost_branch_does_not_stop_a_rescue() {
     assert!(report.notes.iter().any(|note| note.contains("joined before")), "{:?}", report.notes);
     assert_eq!(follow(&school, &new).became, Became::Same);
 
+    assert_eq!(in_mind(&place, "school"), (0, 1), "the lost end is not kept in mind");
+
     // It hands the rescue on. Whoever comes new needs the end, and goes on once it is there.
     let third = place.dir("third");
     let report = only(school.copy(&third).unwrap());
@@ -814,6 +816,7 @@ fn a_lost_branch_does_not_stop_a_rescue() {
     assert_eq!(follow_new(&museum, &two).state.unwrap().0, 2);
     // The rescued library can be told of it, too, and its next copy is whole.
     assert_eq!(follow(&school, &two).became, Became::Behind);
+    assert_eq!(in_mind(&place, "school"), (0, 0), "it was compared, and the work is there");
     let whole = place.dir("whole");
     assert_eq!(only(school.copy(&whole).unwrap()).notes, [] as [&str; 0]);
     assert_eq!(follow_new(&place.library("late"), &whole).state.unwrap().0, 4);
@@ -967,4 +970,142 @@ fn a_copy_is_finished_where_a_folder_was_only_begun() {
     fs::write(&theirs, "mine").unwrap();
     let _ = keeper.copy(&stick);
     assert_eq!(fs::read(&theirs).unwrap(), b"mine");
+}
+
+/// A change of key names the first state as the last one: readers go along, and nobody needs the states between any more.
+#[test]
+fn a_long_list_is_shortened() {
+    let place = Place::new();
+    let (keeper, code) = place.kept("keeper", &["Faust"]);
+    let (stick, old) = (place.dir("stick"), place.dir("old"));
+    assert!(keeper.shorten(&code).is_err(), "there is only one state");
+    let (school, museum) = (place.library("school"), place.library("museum"));
+    for (at, title) in ["Emma", "Odyssey", "Iliad", "Aeneid", "Hamlet"].iter().enumerate() {
+        place.add(&keeper, title);
+        keeper.publish().unwrap();
+        if at == 1 {
+            keeper.copy(&old).unwrap();
+            follow_new(&school, &old);
+        }
+    }
+    keeper.copy(&stick).unwrap();
+    follow_new(&museum, &stick);
+    assert_eq!(keeper.states().unwrap(), 6);
+
+    place.add(&keeper, "Othello");
+    assert!(keeper.shorten("not a code").is_err());
+    let new = keeper.shorten(&code).unwrap();
+    assert!(new.planned);
+    let second = new.code.to_string();
+    keeper.commit(new).unwrap();
+    assert_eq!(keeper.publish().unwrap(), (2, 7), "the works of the newest state, and the one that waited");
+    assert_eq!(keeper.states().unwrap(), 2);
+    let fresh = place.dir("fresh");
+    for copy in [&stick, &fresh] {
+        let report = only(keeper.copy(copy).unwrap());
+        assert!(matches!(report.became, Became::Newer(_)), "{:?}", report.became);
+    }
+    // From the end, from the middle, and new from a stick that never had the states between.
+    for (reader, from) in [(&museum, &stick), (&school, &fresh)] {
+        let report = follow(reader, from);
+        assert_eq!((report.state.unwrap().0, report.works.whole, report.taken_back), (2, 7, true));
+        assert_eq!(reader.check(None).unwrap().0[0].works.whole, 7);
+        assert!(reader.list().unwrap().0[0].notices.is_empty());
+    }
+    let late = place.library("late");
+    assert_eq!(follow_new(&late, &fresh).works.whole, 7);
+    // The stick of before brings nobody back.
+    let report = follow(&late, &old);
+    assert_eq!((report.became, report.state.unwrap().0), (Became::Behind, 2));
+
+    // Once more, with the second key: it goes on from that one's first state.
+    for title in ["Macbeth", "Lear"] {
+        place.add(&keeper, title);
+        keeper.publish().unwrap();
+    }
+    keeper.commit(keeper.shorten(&second).unwrap()).unwrap();
+    assert_eq!(keeper.publish().unwrap(), (3, 9));
+    keeper.copy(&fresh).unwrap();
+    for reader in [&museum, &school, &late] {
+        let report = follow(reader, &fresh);
+        assert_eq!((report.state.unwrap().0, report.works.whole), (3, 9));
+    }
+}
+
+/// With a long list, any change of key shortens it: no later one could go back behind this one.
+#[test]
+#[ignore = "signs 1,000 states: run it with --release"]
+fn every_change_of_key_shortens_a_long_list() {
+    let place = Place::new();
+    let (keeper, code) = place.kept("keeper", &["Faust"]);
+    place.add(&keeper, "Emma");
+    keeper.publish().unwrap();
+    let stick = place.dir("stick");
+    keeper.copy(&stick).unwrap();
+    let school = place.library("school");
+    follow_new(&school, &stick);
+    let foreign = Foreign::new(&place, &stick);
+    let mut head = foreign.head();
+    while head.state.number < 1_005 {
+        head = foreign.sign(&head, &[], &head, "");
+    }
+    assert!(matches!(follow(&keeper, &stick).became, Became::Newer(_)));
+    // State 1,000 is not long yet, and the keeper may leave out the last ones.
+    assert!(!keeper.change_key(None, &code, false, Some(1_000)).unwrap().shortens());
+    let new = keeper.change_key(None, &code, false, Some(1_004)).unwrap();
+    assert!(new.shortens());
+    keeper.commit(new).unwrap();
+    assert_eq!(keeper.publish().unwrap(), (2, 2));
+    keeper.copy(&stick).unwrap();
+    let report = follow(&school, &stick);
+    assert_eq!((report.state.unwrap().0, report.works.whole), (2, 2));
+}
+
+/// Two branches are too long to be kept both. Whichever a reader heard of first, it goes on with neither.
+#[test]
+#[ignore = "signs 12,000 states: run it with --release"]
+fn a_branch_without_room_still_holds_back() {
+    let place = Place::new();
+    let (keeper, _) = place.kept("keeper", &["Faust"]);
+    copy_all(&place.0.join("keeper"), &place.0.join("backup"));
+    copy_all(&place.0.join("keeper-keys"), &place.0.join("backup-keys"));
+    let start = place.dir("start");
+    keeper.copy(&start).unwrap();
+    let readers = [place.library("one"), place.library("two")];
+    for reader in &readers {
+        follow_new(reader, &start);
+    }
+    let sticks = [place.dir("left"), place.dir("right")];
+    let mut ends = Vec::new();
+    for ((library, title), stick) in [(keeper, "Emma"), (place.library("backup"), "Odyssey")].iter().zip(&sticks) {
+        place.add(library, title);
+        library.publish().unwrap();
+        library.copy(stick).unwrap();
+        let foreign = Foreign::new(&place, stick);
+        let mut head = foreign.head();
+        while head.state.number < 6_000 {
+            head = foreign.sign(&head, &[], &head, "");
+        }
+        ends.push(head.id);
+    }
+    for (at, reader) in readers.iter().enumerate() {
+        // A stick with both, which names one as its state and the other as a branch.
+        let both = place.0.join(format!("both-{at}"));
+        copy_all(&sticks[1 - at], &both);
+        copy_all(&sticks[at], &both);
+        let folder = Folder::open(&both).unwrap();
+        folder.set_branches(&folder.lists().unwrap()[0], &[ends[1 - at]]).unwrap();
+        follow(reader, &both);
+        assert!(reader.list().unwrap().0[0].stands_still());
+        let many = files(&place.0.join(["one", "two"][at]).join("neforgeso/v0/signed"), 0).len();
+        assert!(many < 10_010, "{many} signed objects are kept");
+    }
+    // Each now sees only the one it did not keep, and then only the other.
+    for (at, reader) in readers.iter().enumerate() {
+        for stick in [&sticks[1 - at], &sticks[at], &start] {
+            follow(reader, stick);
+            let list = reader.list().unwrap().0.remove(0);
+            assert_eq!((list.state.unwrap().0, list.stands_still()), (1, true));
+        }
+    }
 }

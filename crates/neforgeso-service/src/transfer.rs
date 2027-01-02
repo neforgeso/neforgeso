@@ -14,7 +14,7 @@ use neforgeso_core::{
     catalogue::Entry,
     follow::{self, Followed, Head, Outcome, Refused, follow, follow_each, taken},
     keys::Keys,
-    list::{Founding, KeyChange, Kind, State, read},
+    list::{Founding, KeyChange, Kind, STATES_MOST, State, read},
 };
 use neforgeso_store::{Condition, Folder};
 
@@ -413,6 +413,36 @@ pub(crate) fn passed_by(folder: &Folder, list: &Sha256Hash, ends: &[Sha256Hash])
     ends.iter().filter(|end| before.contains(end)).copied().collect()
 }
 
+/// Those of `ends` for which there is room: together they lead to at most 10,000 states that none of `own` is (protocol,
+/// 4.3). Those that come first go first.
+pub(crate) fn with_room(
+    from: &Folder,
+    to: &Folder,
+    list: &Sha256Hash,
+    own: &BTreeSet<Sha256Hash>,
+    ends: &mut Vec<Sha256Hash>,
+) {
+    let both = Both::new(to, from);
+    let mut kept = BTreeSet::new();
+    ends.retain(|end| {
+        let (mut open, mut new) = (vec![*end], BTreeSet::new());
+        while let Some(id) = open.pop() {
+            if id == *list || own.contains(&id) || kept.contains(&id) || new.contains(&id) {
+                continue;
+            }
+            let Ok((_, state)) = object::<State>(&both, &id) else { continue };
+            new.insert(id);
+            if kept.len() + new.len() > STATES_MOST {
+                return false;
+            }
+            open.extend(state.resumes.into_iter().flatten());
+            open.push(state.previous);
+        }
+        kept.append(&mut new);
+        true
+    });
+}
+
 /// The ids of all states this folder has of a list, from its newest one on; none if they cannot be read.
 pub(crate) fn led_to(folder: &Folder, list: &Sha256Hash) -> BTreeSet<Sha256Hash> {
     let states = folder.state(list).ok().flatten().and_then(|tip| history(folder, list, &tip, &BTreeSet::new()).ok());
@@ -584,7 +614,8 @@ pub(crate) fn transfer(
             if target == Target::Copy && others.is_empty() && goes_on(&both, list, &tip, mine.as_ref()) =>
         {
             let head = Box::new(taken(&both, &tip)?);
-            Followed { back: None, outcome: Outcome::Taken { head, passed: None, unchecked: Vec::new(), apart: None } }
+            let outcome = Outcome::Taken { head, passed: None, unchecked: Vec::new(), apart: None };
+            Followed { outcome, back: None, missed: Vec::new() }
         }
         Err(why) => {
             // That two changes of key contradict each other is worth knowing wherever the copy is taken next.
@@ -598,7 +629,7 @@ pub(crate) fn transfer(
     };
     let taken_back = followed.back.is_some();
     let base = followed.back.map_or(mine, |back| back.map(|head| *head));
-    let mut open = Vec::new();
+    let mut open = followed.missed;
     let (head, became) = match followed.outcome {
         Outcome::Refused(why) => {
             let works = bring_all(from, to, base.as_ref())?;
@@ -613,7 +644,7 @@ pub(crate) fn transfer(
                 to.set_state(list, base.as_ref().map(|base| &base.id))?;
             }
             let became = Became::Refused(why.to_string());
-            return Ok((report(base.as_ref(), became, taken_back, works, notes), keys));
+            return Ok((Report { unchecked: open, ..report(base.as_ref(), became, taken_back, works, notes) }, keys));
         }
         Outcome::Taken { head, passed, unchecked, apart } => {
             if apart.is_some() {
@@ -635,12 +666,13 @@ pub(crate) fn transfer(
                      the catalogue"
                 ));
             }
-            if !unchecked.is_empty() {
+            open.retain(|end| !unchecked.contains(end));
+            open.extend(unchecked);
+            if !open.is_empty() {
                 notes.push(format!(
                     "a contradiction was resolved, but the entries of {} are missing. So nobody can tell whether a work got lost",
-                    count(unchecked.len(), "branch")
+                    count(open.len(), "branch")
                 ));
-                open = unchecked;
             }
             (Some(*head), Became::Newer(base.map(|base| base.state.number)))
         }

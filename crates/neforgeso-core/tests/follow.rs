@@ -17,7 +17,7 @@ use kernoid_crypt::{
 use neforgeso_core::{
     Source,
     catalogue::{Catalogue, Class, ContentError, Entry, Right},
-    follow::{Followed, Head, Outcome, Refused, follow, head, own, told_by},
+    follow::{Followed, Head, Outcome, Refused, follow, head, own, states, told_by},
     keys::Keys,
     list::{ListError, Published, State, change_key, found, publish},
 };
@@ -599,6 +599,71 @@ fn a_branch_that_was_not_named() {
     }
 }
 
+/// A list has at most 10,000 states. One above that is as if nobody had it, also as the end of a branch.
+#[test]
+fn a_list_has_an_end() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let two = w.publish(1, Some(&one), &["a"]);
+    // The number alone says so.
+    let far = w.forge(1, &two, &two.entries.clone(), |s| s.number = 10_001);
+    let beside = w.forge(1, &one, &one.entries.clone(), |s| s.number = 10_001);
+    for tip in [far, beside] {
+        for mine in [None, Some(&two)] {
+            assert_eq!(w.follow(mine, &tip), Err(Refused::TooMany(10_001)));
+        }
+        let found = neforgeso_core::follow::follow_each(&w.all, &w.keys(), &two, &[tip], NOW);
+        assert_eq!(found, [Err(Refused::TooMany(10_001))]);
+    }
+}
+
+/// A long branch that was joined counts, too, although the numbers stay low.
+#[test]
+#[ignore = "signs 10,000 states: run it with --release"]
+fn joined_branches_count() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let two = w.publish(1, Some(&one), &["a"]);
+    let (mut left, mut right) = (w.publish(1, Some(&two), &["a", "b"]), w.publish(1, Some(&two), &["a", "c"]));
+    for _ in 1..4_998 {
+        left = w.publish(1, Some(&left), &["a", "b"]);
+        right = w.publish(1, Some(&right), &["a", "c"]);
+    }
+    left = w.publish(1, Some(&left), &["a", "b"]);
+    let last = w.join(&left, &[&right], &["a", "b", "c"]);
+    assert_eq!(states(&w.all, &w.keys(), &last.id), 10_000);
+    let beyond = w.publish(1, Some(&last), &["a", "b", "c", "d"]);
+    assert_eq!(beyond.state.number, 5_003);
+    for mine in [None, Some(&left)] {
+        assert!(matches!(w.follow(mine, &last.id).unwrap().outcome, Outcome::Taken { passed: None, .. }));
+        assert_eq!(w.follow(mine, &beyond.id), Err(Refused::TooMany(5_003)));
+    }
+    // Whoever took it when the branch was missing keeps it, also if that turns up.
+    assert!(matches!(w.follow(Some(&beyond), &beyond.id).unwrap().outcome, Outcome::Same));
+    assert!(matches!(w.follow(Some(&beyond), &last.id).unwrap().outcome, Outcome::Behind));
+}
+
+/// Two branches go on from the reader's state, and nobody has the entries of one: they contradict each other all the same.
+#[test]
+fn a_branch_without_entries_is_one() {
+    let mut w = World::new();
+    let one = w.publish(1, None, &["a"]);
+    let two = w.publish(1, Some(&one), &["a"]);
+    let three = w.publish(1, Some(&two), &["a", "b"]);
+    let plain = w.publish(1, Some(&two), &["a", "c"]);
+    // It goes on from the first state, and leads to the second by `resumes` alone.
+    let joins = w.join(&one, &[&two], &["a", "d"]);
+    for side in [&plain, &joins] {
+        let entries = w.all.0.remove(&side.state.index).unwrap();
+        let found = neforgeso_core::follow::follow_each(&w.all, &w.keys(), &two, &[three.id, side.id], NOW);
+        for (found, end) in found.into_iter().zip([side, &three]) {
+            let Ok(Followed { outcome: Outcome::Contradiction { other, .. }, .. }) = found else { panic!("{found:?}") };
+            assert_eq!(other, end.id);
+        }
+        w.all.0.insert(side.state.index, entries);
+    }
+}
+
 /// Many branches are compared as each alone would be, also if one of them leads to something missing.
 #[test]
 fn many_branches_at_once() {
@@ -625,7 +690,7 @@ fn many_branches_at_once() {
     // Two that go on from the own state and part later contradict each other; nobody sees that in one of them alone.
     for (at, other) in [(1, next.id), (3, bad)] {
         let apart = Outcome::Contradiction { other, shared: Some(mine.id) };
-        assert_eq!(found[at], Ok(Followed { outcome: apart, back: None }));
+        assert_eq!(found[at], Ok(Followed { outcome: apart, back: None, missed: Vec::new() }));
     }
     let same = |at: &usize| ![1, 3].contains(at);
     for at in (0..tips.len()).filter(same) {
@@ -711,7 +776,10 @@ fn whoever_took_a_thiefs_states_comes_back() {
     // An emergency: only the recovery key signs.
     w.change(2, None, 3, 4, Some(&two));
     let followed = w.follow(Some(&stolen), &stolen.id).unwrap();
-    assert_eq!(followed, Followed { outcome: Outcome::Behind, back: Some(Some(Box::new(two.clone()))) });
+    assert_eq!(
+        followed,
+        Followed { outcome: Outcome::Behind, back: Some(Some(Box::new(two.clone()))), missed: Vec::new() }
+    );
     let three = w.publish(3, Some(&two), &["a", "b", "c"]);
     let followed = w.follow(Some(&stolen), &three.id).unwrap();
     assert!(matches!(followed.outcome, Outcome::Taken { head, .. } if *head == three));
@@ -742,7 +810,7 @@ fn a_planned_change_beats_an_emergency() {
     assert_eq!(w.keys().disputed.len(), 2);
     assert_eq!(
         w.follow(Some(&one), &two.id).unwrap(),
-        Followed { outcome: Outcome::Refused(Refused::KeysDisputed), back: None }
+        Followed { outcome: Outcome::Refused(Refused::KeysDisputed), back: None, missed: Vec::new() }
     );
 }
 
@@ -799,6 +867,8 @@ fn a_state_between_is_missing() {
         assert_eq!(follow(&w.all, &begin, mine, &[], &tip.id, NOW), Err(ListError::Missing("state").into()));
     }
     assert!(follow(&w.all, &keys, Some(&side), &[], &tip.id, NOW).is_err());
+    // One before the gap is taken, although a newer one is known that cannot be reached.
+    assert_eq!(taken(follow(&w.all, &begin, Some(&line[99]), &[], &line[148].id, NOW).unwrap()).0.id, line[148].id);
     // Whoever stands behind the gap needs nothing of it.
     assert_eq!(taken(follow(&w.all, &begin, Some(&line[150]), &[], &tip.id, NOW).unwrap()).0.id, tip.id);
     w.all.0.insert(gone, kept);
@@ -1181,6 +1251,17 @@ fn write_vectors() {
     case("two states name the same previous one", Some(&two), branch.id, start, "contradiction");
     case("signed with a key that is not the list's", Some(&one), w.forge(9, &one, &same, |_| ()), start, "refused");
     case("a number is skipped", Some(&one), w.forge(1, &one, &same, |s| s.number = 3), start, "refused");
+    // Any other wrong number leads to the state before it. This one is as if nobody had it.
+    let beyond = w.forge(1, &three, &three.entries, |s| s.number = 10_001);
+    case("a state above the limit", Some(&one), beyond, start, "refused");
+    case("a state above the limit, and the reader has nothing", None, beyond, start, "refused");
+    let named = Head { id: beyond, ..three.clone() };
+    let begun = w.keys();
+    let to_beyond = [w.change_after(&begun, 2, Some(1), 41, 42, Some(&named))];
+    // It is for this case alone.
+    w.changes.clear();
+    let changed = (none, to_beyond.as_slice());
+    case("a change of key names a state above the limit", Some(&one), three.id, changed, "refused");
     let gone = w.forge(1, &one, &works(&["a"]), |_| ());
     case("an entry has disappeared", Some(&one), gone, start, "refused");
     let mut backdated = same.clone();
@@ -1988,6 +2069,58 @@ fn write_vectors() {
     let both = [33, 35].map(|seed| w.change_after(&begin, 2, Some(1), seed, seed + 1, Some(&of(bad))));
     let to_end = (Some(fork[0].id), None);
     known("both changes name a bad resolution as the last state", Some(&two), bad, &[], (none, &both), "taken", to_end);
+    // Before these ends something is missing. No state up to number 100 has an `earlier`, whatever that is; and where the one
+    // it should name is there, nothing before that matters. Else nobody can tell.
+    let unseen = |name: &str| Sha256Hash::of(name.as_bytes());
+    let low = w.forge(1, &two, &two.entries, |s| (s.number, s.previous, s.earlier) = (4, unseen("3rd"), Some(one.id)));
+    let hundred = w.forge(1, &two, &two.entries, |s| (s.number, s.previous) = (200, unseen("199th")));
+    let mut next = |number, previous, earlier| {
+        w.forge(1, &two, &two.entries, |s| (s.number, s.previous, s.earlier) = (number, previous, Some(earlier)))
+    };
+    let right = next(201, hundred, hundred);
+    let (wrong, far) = (next(201, hundred, one.id), next(202, right, one.id));
+    let untold = next(201, unseen("200th"), one.id);
+    for (name, end, number, told) in [
+        ("an end with a number below 100 has an `earlier`", low, 5, true),
+        ("an end does not name the 200th state, which is there", wrong, 202, true),
+        ("an end does not name the 200th state, which is two before it", far, 203, true),
+        ("an end names the 200th state, and the one before that is missing", right, 202, false),
+        ("an end may name a wrong state, but the 200th is missing", untold, 202, false),
+    ] {
+        let ends = vec![three.id, end];
+        let tip = w.forge(1, &three, &three.entries, |s| (s.number, s.resumes) = (number, Some(ends)));
+        let (expect, takes) = if told { ("taken", Some(three.id)) } else { ("refused", None) };
+        known(&format!("{name}, and a reader comes new"), None, tip, &[], (none, none), expect, (takes, None));
+    }
+    // The end of a joined branch is missing. Whoever goes back does without it, and whoever comes new only if two changes of key
+    // contradict each other. If the resolution itself is not good, the way on from before it needs the end.
+    let side = w.publish(1, Some(&two), &["a", "b", "c", "nobody has this end"]);
+    let joined = w.join(&three, &[&side], &["a", "b", "c", "d", "nobody has this end"]);
+    let after = w.publish(1, Some(&joined), &["a", "b", "c", "d", "nobody has this end", "e"]);
+    let lost = w.forge(1, &three, &two.entries, |s| {
+        (s.number, s.resumes) = (joined.state.number, joined.state.resumes.clone());
+    });
+    let lost = Head { id: lost, ..joined.clone() };
+    let later = w.publish(1, Some(&lost), &["a", "b", "c", "d", "nobody has this end"]);
+    w.all.0.remove(&side.id);
+    known(
+        "a reader is offered a resolution, and an end is missing",
+        Some(&three),
+        joined.id,
+        &[],
+        (none, none),
+        "refused",
+        (None, None),
+    );
+    let both = [65, 67].map(|seed| w.change_after(&begin, 2, Some(1), seed, seed + 1, Some(&joined)));
+    let name = "an end is missing, a change of key makes the newest state void, and a reader comes new";
+    known(name, None, after.id, &[], (none, &both[..1]), "refused", (None, None));
+    let name = "the same with two changes that contradict each other";
+    known(name, None, after.id, &[], (none, &both), "taken", (Some(joined.id), None));
+    let change = w.change_after(&begin, 2, Some(1), 69, 70, Some(&lost));
+    let tip = w.forge(69, &lost, &later.entries, |s| s.keys = Some(change));
+    let name = "an end is missing, and the last state lost a work: back before it, and not on from there";
+    known(name, Some(&later), tip, &[], (none, &[change]), "refused", to(&three));
 
     for case in &mut cases {
         match case["name"].as_str().unwrap() {

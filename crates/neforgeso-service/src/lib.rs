@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 use known::Known;
-pub use neforgeso_core::{catalogue::Entry, work::File as WorkFile};
+pub use neforgeso_core::{catalogue::Entry, list::STATES_MOST, work::File as WorkFile};
 pub use neforgeso_epub::{Book as OpenBook, Place, Report as Book, way_out};
 pub use neforgeso_store::Condition;
 pub use notice::Notice;
@@ -47,11 +47,13 @@ pub use shelf::{EXIT, Shelf, Unreadable};
 pub use transfer::{Became, Report, Work, Works};
 use transfer::{
     Relation, Target, answering, condition, joined, joins, keep_branches, keep_changes, keys_in, led_to, passed_by,
-    relation, relations, told_by, transfer, turned_up,
+    relation, relations, told_by, transfer, turned_up, with_room,
 };
 
 /// The largest of the device's own files that is read.
 const MAX_LOCAL: u64 = 64 << 20;
+/// A change of key shortens a list with more states than this.
+const LONG: u64 = 1000;
 /// The longest name of a catalogue, in bytes.
 const MAX_NAME: usize = 1000;
 
@@ -142,6 +144,15 @@ pub struct NewKey {
     changes: Vec<Sha256Hash>,
     /// The last state that counts with the key before.
     last: Option<Sha256Hash>,
+    /// Works that wait for the next state from then on.
+    waiting: Option<Vec<Entry>>,
+}
+
+impl NewKey {
+    /// Whether the list goes on from an early state. Then a state with all works has to follow at once.
+    pub fn shortens(&self) -> bool {
+        self.waiting.is_some()
+    }
 }
 
 /// A state that was signed.
@@ -296,6 +307,31 @@ impl Library {
         Ok(open)
     }
 
+    /// Keeps the branches that end with `ends`, as long as there is room beside those of contradictions that last. Of any
+    /// other only the end itself is kept: what is missing before it holds the reader back like the whole branch. Whoever
+    /// forgot it would go on with one of two branches, and which one would depend on the order.
+    fn keep(&self, copy: &Folder, list: &Sha256Hash, ends: &[Sha256Hash], known: &Known) -> Result<()> {
+        if ends.is_empty() {
+            return Ok(());
+        }
+        let mut all: Vec<Sha256Hash> = self.contradictions(list, copy)?.iter().map(|one| one.other).collect();
+        let new: Vec<Sha256Hash> = ends.iter().filter(|end| !all.contains(end)).copied().collect();
+        all.extend(new);
+        with_room(copy, &self.folder, list, &led_to(&self.folder, list), &mut all);
+        let (kept, left): (Vec<Sha256Hash>, Vec<Sha256Hash>) = ends.iter().partition(|end| all.contains(end));
+        for json in left.iter().filter_map(|end| copy.signed(end).ok().flatten()) {
+            self.folder.put_signed(&Signed::read(&json).map_err(|e| Error::msg(format!("{e}")))?)?;
+        }
+        keep_branches(copy, &self.folder, list, &kept, known)
+    }
+
+    /// To how many states the newest one of the catalogue kept here leads. A list may have 10,000.
+    pub fn states(&self) -> Result<usize> {
+        let own = self.own()?;
+        let keys = self.keys(&own)?.2;
+        Ok(self.folder.state(&own)?.map_or(0, |tip| follow::states(&self.folder, &keys, &tip)))
+    }
+
     /// The works of the own state that a branch it contradicts does not have.
     fn disputed(&self, head: &Head, contradictions: &[Contradiction]) -> BTreeSet<Sha256Hash> {
         let mut disputed = BTreeSet::new();
@@ -341,7 +377,7 @@ impl Library {
         if let Ok(Some(tip)) = copy.state(list)
             && relation(copy, &self.folder, list, &tip, &known, now_ms()) == Relation::Faulty
         {
-            keep_branches(copy, &self.folder, list, &[tip], &known)?;
+            self.keep(copy, list, &[tip], &known)?;
             self.remember(list, vec![Contradiction { list: *list, other: tip, shared: self.folder.state(list)? }])?;
             named.extend(joined(copy, &tip));
         }
@@ -354,7 +390,7 @@ impl Library {
             }
             let ends = self.told_by(copy, list, BTreeSet::from([*id]), &known)?;
             let ends: Vec<Sha256Hash> = ends.into_iter().filter(|end| !own.contains(end)).collect();
-            keep_branches(copy, &self.folder, list, &ends, &known)?;
+            self.keep(copy, list, &ends, &known)?;
             let shared = self.folder.state(list)?;
             self.remember(list, ends.into_iter().map(|other| Contradiction { list: *list, other, shared }).collect())?;
         }
@@ -371,7 +407,7 @@ impl Library {
             })
             .collect();
         let ends: Vec<Sha256Hash> = found.iter().map(|one| one.other).filter(|end| there.contains(end)).collect();
-        keep_branches(copy, &self.folder, list, &ends, &known)?;
+        self.keep(copy, list, &ends, &known)?;
         self.remember(list, found)?;
         self.compare_late(copy, list)
     }
@@ -382,7 +418,7 @@ impl Library {
         let mut known = self.known(list)?;
         for (end, lacking, _) in turned_up(copy, &self.folder, list, &known.unchecked, &known)? {
             if lacking > 0 {
-                keep_branches(copy, &self.folder, list, &[end], &known)?;
+                self.keep(copy, list, &[end], &known)?;
             } else {
                 known.unchecked.retain(|one| *one != end);
             }
@@ -403,6 +439,7 @@ impl Library {
             }
         }
         named.retain(|end| !there.contains(end));
+        with_room(&self.folder, copy, list, &there, &mut named);
         let named = parted(&self.folder, copy, list, named, &known);
         keep_branches(&self.folder, copy, list, &named, &known)?;
         Ok(copy.set_branches(list, &named)?)
@@ -470,7 +507,7 @@ impl Library {
         let (keys, code) = (HybridKeys::generate(DOMAIN), RecoveryCode::generate());
         let recovery = HybridKeys::from_seed(DOMAIN, code.0);
         let signed = list::found(&keys, recovery.verifying(), name.trim(), now_ms());
-        Ok(NewKey { code, list: signed.id(), planned: true, keys, signed, changes: vec![], last: None })
+        Ok(NewKey { code, list: signed.id(), planned: true, keys, signed, changes: vec![], last: None, waiting: None })
     }
 
     /// Changes the key of a catalogue with its recovery code – the one kept here, or `list`, which then is. If the key
@@ -485,6 +522,19 @@ impl Library {
         code: &str,
         emergency: bool,
         last: Option<u64>,
+    ) -> Result<NewKey> {
+        self.change(list, code, emergency, last, LONG)
+    }
+
+    /// `long`: with more states than that the list is shortened as well. No later change can go back behind this one's last
+    /// state, so each has to name an early one.
+    fn change(
+        &self,
+        list: Option<Sha256Hash>,
+        code: &str,
+        emergency: bool,
+        last: Option<u64>,
+        long: u64,
     ) -> Result<NewKey> {
         let own = self.local::<Sha256Hash>("own.json")?;
         let list = list.map_or_else(|| self.own(), Ok)?;
@@ -522,8 +572,18 @@ impl Library {
             }
             None => tip,
         };
-        if let Some(last) = &last {
-            taken(&self.folder, last).context("the last state that counts with the key is damaged here")?;
+        let (mut last, mut waiting) = (last, None);
+        if let Some(right) = last {
+            let right =
+                taken(&self.folder, &right).context("the last state that counts with the key is damaged here")?;
+            if right.state.number > long
+                && let Some(first) = self.first_of_key(&right)?
+            {
+                let mut entries = right.entries.entries;
+                // What is waiting already goes before.
+                entries.extend(self.draft()?.into_iter().map(|entry| (entry.work, entry)));
+                (last, waiting) = (Some(first), Some(entries.into_values().collect()));
+            }
         }
         let (new, code) = (HybridKeys::generate(DOMAIN), RecoveryCode::generate());
         let next = HybridKeys::from_seed(DOMAIN, code.0);
@@ -542,7 +602,35 @@ impl Library {
             "somebody else's change of key has been followed here for 90 days and is final. Begin a new catalogue"
         );
         let last = last.or(epoch.last).filter(|last| *last != list);
-        Ok(NewKey { code, list, planned: current.is_some(), keys: new, signed, changes, last })
+        Ok(NewKey { code, list, planned: current.is_some(), keys: new, signed, changes, last, waiting })
+    }
+
+    /// Shortens a catalogue that has many states: a change of key names the first one of the key as the last that counts.
+    /// All works wait for the next state then, which goes on from there. The states between are void.
+    pub fn shorten(&self, code: &str) -> Result<NewKey> {
+        let own = self.own()?;
+        ensure!(
+            self.open_ends(&own, &self.folder)?.is_empty(),
+            "first settle what `nefo list` says about the catalogue"
+        );
+        let new = self.change(None, code, false, None, 0)?;
+        ensure!(new.shortens(), "there is nothing to shorten");
+        Ok(new)
+    }
+
+    /// The first state signed with the key of `head`, if that is an earlier one and its entries are here: readers go back to
+    /// it.
+    fn first_of_key(&self, head: &Head) -> Result<Option<Sha256Hash>> {
+        let (mut first, mut next) = (head.id, head.state.previous);
+        while next != head.state.list {
+            let json = self.folder.signed(&next).map_err(Error::msg)?.with_context(|| format!("{next} is missing"))?;
+            let (signed, state) = list::read::<State>(&json, &next)?;
+            if signed.key() != head.signed.key() {
+                break;
+            }
+            (first, next) = (next, state.previous);
+        }
+        Ok(Some(first).filter(|first| *first != head.id && taken(&self.folder, first).is_ok()))
     }
 
     /// The state with this number, going back from `tip`.
@@ -575,6 +663,10 @@ impl Library {
             self.set_local("own.json", &new.list)?;
         }
         self.set_known(&new.list, known)?;
+        // Before the change: if it fails, they are in the newest state anyway.
+        if let Some(waiting) = new.waiting {
+            self.set_draft(new.list, waiting)?;
+        }
         self.folder.set_keys(&new.list, &new.changes)?;
         // The change counts from here on. What follows is worked out again by the next command if it fails.
         if self.folder.state(&new.list).ok().flatten() != new.last {
@@ -793,6 +885,12 @@ impl Library {
         }
         let head = head.expect("a state was just signed");
         let followed = follow::follow(&self.folder, &keys, stood.as_ref(), &others, &head.id, now_ms());
+        if let Err(follow::Refused::TooMany(_)) = followed {
+            bail!(
+                "a catalogue can have {STATES_MOST} states, and this one is full. `nefo key shorten` makes \
+                 room: it changes the key, and the next state goes on from the first one with all works"
+            );
+        }
         let followed = followed.context("readers would refuse this state")?;
         let Outcome::Taken { passed: None, apart: None, unchecked, .. } = followed.outcome else {
             bail!("readers would not take this state");
@@ -939,7 +1037,7 @@ impl Library {
         let known = self.known(list)?;
         let (report, keys) = transfer(&self.folder, copy, list, Target::Copy, &[], &known, now_ms())?;
         if let (Became::Contradiction { shared, .. }, Some(other)) = (&report.became, theirs) {
-            keep_branches(copy, &self.folder, list, &[other], &known)?;
+            self.keep(copy, list, &[other], &known)?;
             self.remember(list, vec![Contradiction { list: *list, other, shared: *shared }])?;
         }
         self.hear_of_branches(copy, list)?;
