@@ -23,6 +23,7 @@ What changes from release to release, newest first. The format follows
 - A reader whose last common state has faulty entries goes back to the good one before it, and no longer stops.
 - After a change of key, whoever had a state it makes void goes back to the one the change names, also if a branch that one joined is missing.
 - A reader stood still if something was missing behind a state that was at fault or void anyway.
+- Going back after a change of key took minutes with a long list. Each state is read and its signature checked once, and of the entries only what changed from one state to the next is read.
 - A state to go back to was taken for good though its `resumes`, `keys` or `earlier` was wrong, if an end it names was missing.
 - Where readers stood after two changes of key that contradict each other could depend on which one they heard of first, if states before them were at fault.
 - An entry that names a later state than its own is a fault, also if the state before had the same.

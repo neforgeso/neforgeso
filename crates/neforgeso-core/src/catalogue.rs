@@ -5,10 +5,14 @@
 use std::{collections::BTreeMap, fmt};
 
 use kernoid_core::{Sha256Hash, canonicalize, to_canonical_vec};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
-use crate::{PART_MOST, Source, there};
+use crate::{
+    PART_MOST, Source,
+    listed::{Latest, Listed},
+    there,
+};
 
 /// The size up to which a work is of the class `text`.
 pub const TEXT_MOST: u64 = 64 << 20;
@@ -150,7 +154,7 @@ pub struct Parts {
 }
 
 /// The number the first `bits` bits of a hash make.
-fn first_bits(hash: &Sha256Hash, bits: u32) -> u64 {
+pub(crate) fn first_bits(hash: &Sha256Hash, bits: u32) -> u64 {
     let first = u64::from_be_bytes(hash.0[..8].try_into().expect("8 bytes"));
     if bits == 0 { 0 } else { first >> (64 - bits) }
 }
@@ -185,69 +189,8 @@ impl Catalogue {
 
     /// Reads the entries of a state: `count` in `parts` parts, listed in `index`.
     pub fn read(source: &impl Source, index: &Sha256Hash, parts: u64, count: u64) -> Result<Self, ContentError> {
-        let form = |why: String| ContentError::Form(why);
-        if !parts.is_power_of_two() || parts > PARTS_MOST {
-            return Err(form(format!("{parts} parts")));
-        }
-        let hashes: Vec<Sha256Hash> = fetch(source, index, "the index")?;
-        if hashes.len() as u64 != parts {
-            return Err(form(format!("the index names {} parts, the state {parts}", hashes.len())));
-        }
-        let mut entries = BTreeMap::new();
-        for (number, hash) in hashes.iter().enumerate() {
-            let part: Vec<Entry> = fetch(source, hash, "a part")?;
-            for entry in part {
-                entry.check().map_err(form)?;
-                if first_bits(&entry.work, parts.trailing_zeros()) != number as u64 {
-                    return Err(form(format!("{} stands in a part that is not its own", entry.work)));
-                }
-                if entries.last_key_value().is_some_and(|(last, _)| *last >= entry.work) {
-                    return Err(form(format!("{} is out of order", entry.work)));
-                }
-                entries.insert(entry.work, entry);
-            }
-        }
-        if entries.len() as u64 != count {
-            return Err(form(format!("{} entries, the state says {count}", entries.len())));
-        }
-        Ok(Catalogue { entries })
-    }
-
-    /// Whether a reader may take these entries with the state `number`, after those it took last with the state named
-    /// there (protocol, 4.6).
-    pub fn check_after(&self, number: u64, before: Option<(u64, &Catalogue)>) -> Result<(), ContentError> {
-        let (taken, old) = before.map_or((0, None), |(number, old)| (number, Some(old)));
-        if let Some(gone) = old.and_then(|old| old.without(self).next()) {
-            return Err(ContentError::Disappeared(gone));
-        }
-        let fresh = |named: u64| named > taken && named <= number;
-        // Also if the one before had the same: that one may have been refused.
-        let kept = |was: u64, named: u64| was == named && named <= number;
-        for (work, entry) in &self.entries {
-            let was = old.and_then(|old| old.entries.get(work));
-            let fine = match was {
-                // What was there may only move forward: a lower number would claim that pledges have long covered it.
-                Some(was) if was.class == entry.class => kept(was.changed, entry.changed) || fresh(entry.changed),
-                _ => fresh(entry.changed),
-            };
-            if !fine {
-                return Err(ContentError::Backdated(*work));
-            }
-            for right in entry.rights.iter().filter(|right| right.cleared()) {
-                let was = was
-                    .and_then(|was| was.rights.iter().find(|r| r.place == right.place && r.cleared()))
-                    .map(|was| was.since);
-                let fine = match (was, right.since) {
-                    (Some(Some(was)), Some(since)) if kept(was, since) => true,
-                    (_, Some(since)) => fresh(since),
-                    (_, None) => false,
-                };
-                if !fine {
-                    return Err(ContentError::RightsBackdated(*work));
-                }
-            }
-        }
-        Ok(())
+        let listed = Listed::read(source, &Latest::default(), index, parts, count)?;
+        Ok(listed.into_catalogue())
     }
 
     /// The works that stand here and not in `other`.
@@ -273,25 +216,54 @@ impl Catalogue {
 
     /// The bits a catalogue with these works may use for the shelves of each class.
     pub fn shelves(&self) -> BTreeMap<Class, u32> {
-        [Class::Text, Class::Large].map(|class| (class, (self.count(class) / SHELF_LEAST).max(1).ilog2())).into()
-    }
-
-    /// Whether the shelves a state names are not more than the works allow, and not less than half the bits.
-    pub fn check_shelves(&self, named: &BTreeMap<Class, u32>) -> Result<(), ContentError> {
-        let allowed = self.shelves();
-        let bits = |class| named.get(class).copied().unwrap_or(0);
-        match allowed.iter().find(|(class, most)| bits(class) > **most || bits(class) < **most / 2) {
-            Some((class, _)) => Err(ContentError::Shelves(*class)),
-            None => Ok(()),
-        }
+        shelves_for(self.count(Class::Text), self.count(Class::Large))
     }
 }
 
-fn fetch<T: serde::de::DeserializeOwned>(
-    source: &impl Source,
-    hash: &Sha256Hash,
-    what: &'static str,
-) -> Result<T, ContentError> {
+/// Whether a state `number` may have this entry, after the state `taken`, in which the work had the entry `was` (protocol, 4.6).
+pub(crate) fn check_entry(entry: &Entry, was: Option<&Entry>, taken: u64, number: u64) -> Result<(), ContentError> {
+    let fresh = |named: u64| named > taken && named <= number;
+    // Also if the one before had the same: that one may have been refused.
+    let kept = |was: u64, named: u64| was == named && named <= number;
+    let fine = match was {
+        // What was there may only move forward: a lower number would claim that pledges have long covered it.
+        Some(was) if was.class == entry.class => kept(was.changed, entry.changed) || fresh(entry.changed),
+        _ => fresh(entry.changed),
+    };
+    if !fine {
+        return Err(ContentError::Backdated(entry.work));
+    }
+    for right in entry.rights.iter().filter(|right| right.cleared()) {
+        let was =
+            was.and_then(|was| was.rights.iter().find(|r| r.place == right.place && r.cleared())).map(|was| was.since);
+        let fine = match (was, right.since) {
+            (Some(Some(was)), Some(since)) if kept(was, since) => true,
+            (_, Some(since)) => fresh(since),
+            (_, None) => false,
+        };
+        if !fine {
+            return Err(ContentError::RightsBackdated(entry.work));
+        }
+    }
+    Ok(())
+}
+
+/// The bits a catalogue with so many works may use for the shelves of each class.
+fn shelves_for(texts: u64, larges: u64) -> BTreeMap<Class, u32> {
+    [(Class::Text, texts), (Class::Large, larges)].map(|(class, n)| (class, (n / SHELF_LEAST).max(1).ilog2())).into()
+}
+
+/// Whether the shelves a state names are not more than the works allow, and not less than half the bits.
+pub(crate) fn check_shelves(named: &BTreeMap<Class, u32>, texts: u64, larges: u64) -> Result<(), ContentError> {
+    let bits = |class| named.get(class).copied().unwrap_or(0);
+    match shelves_for(texts, larges).iter().find(|(class, most)| bits(class) > **most || bits(class) < **most / 2) {
+        Some((class, _)) => Err(ContentError::Shelves(*class)),
+        None => Ok(()),
+    }
+}
+
+/// The bytes with this hash, if they are not too many for an index or a part.
+pub(crate) fn fetch(source: &impl Source, hash: &Sha256Hash, what: &'static str) -> Result<Vec<u8>, ContentError> {
     let bytes = source.bytes(hash).map_err(|e| ContentError::Damaged(what, e))?.ok_or(ContentError::Missing(what))?;
     if Sha256Hash::of(&bytes) != *hash {
         return Err(ContentError::Damaged(what, "it does not have its hash".into()));
@@ -299,12 +271,16 @@ fn fetch<T: serde::de::DeserializeOwned>(
     if bytes.len() > PART_MOST {
         return Err(ContentError::Unreadable(what, "it is larger than 16 MiB".into()));
     }
+    Ok(bytes)
+}
+
+pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8], what: &'static str) -> Result<T, ContentError> {
     // Refuses two members of the same name, too.
-    if canonicalize(&bytes).map_err(|e| ContentError::Unreadable(what, e.to_string()))? != bytes {
+    if canonicalize(bytes).map_err(|e| ContentError::Unreadable(what, e.to_string()))? != bytes {
         return Err(ContentError::Unreadable(what, "it is not in canonical form".into()));
     }
-    if !crate::list::whole_numbers_in(&bytes) {
+    if !crate::list::whole_numbers_in(bytes) {
         return Err(ContentError::Unreadable(what, "a number is below 0".into()));
     }
-    serde_json::from_slice(&bytes).map_err(|e| ContentError::Unreadable(what, e.to_string()))
+    serde_json::from_slice(bytes).map_err(|e| ContentError::Unreadable(what, e.to_string()))
 }

@@ -17,7 +17,7 @@ use kernoid_crypt::{
 use neforgeso_core::{
     Source,
     catalogue::{Catalogue, Class, ContentError, Entry, Right},
-    follow::{Followed, Head, Outcome, Refused, follow, own, told_by},
+    follow::{Followed, Head, Outcome, Refused, follow, head, own, told_by},
     keys::Keys,
     list::{ListError, Published, State, change_key, found, publish},
 };
@@ -780,6 +780,62 @@ fn many_entries_lie_in_several_parts() {
 }
 
 /// An old pair of keys, found years later, must not take over the list of those who have long followed the change.
+/// Counts how often each signed object is read.
+struct Counting<'a>(&'a Memory, std::cell::RefCell<BTreeMap<Sha256Hash, u32>>);
+
+impl Source for Counting<'_> {
+    fn signed(&self, id: &Sha256Hash) -> Result<Option<Vec<u8>>, String> {
+        *self.1.borrow_mut().entry(*id).or_default() += 1;
+        self.0.signed(id)
+    }
+    fn bytes(&self, hash: &Sha256Hash) -> Result<Option<Vec<u8>>, String> {
+        self.0.bytes(hash)
+    }
+}
+
+#[test]
+fn a_long_list_is_read_once() {
+    let mut w = World::new();
+    let first = w.publish(1, None, &["a", "b"]);
+    // All later ones lost a work, and behind the third an end is missing.
+    let mut head = w.publish(1, Some(&first), &["a"]);
+    let gone = Head { id: Sha256Hash::of(b"gone"), ..first.clone() };
+    head = w.join(&head, &[&gone], &["a"]);
+    for _ in 0..60 {
+        head = w.publish(1, Some(&head), &["a"]);
+    }
+    let source = Counting(&w.all, Default::default());
+    let begin = w.keys();
+    assert!(follow(&source, &begin, Some(&first), &[], &head.id, NOW).is_err());
+    let most = |source: &Counting| source.1.take().into_iter().filter(|(id, _)| *id != gone.id).map(|(_, n)| n).max();
+    assert_eq!(most(&source), Some(1));
+    let states = BTreeSet::from_iter(w.all.0.keys().filter(|id| head_of(&w, id)).copied());
+    assert_eq!(states.len(), 63);
+    told_by(&source, &begin, &first, &states);
+    assert_eq!(most(&source), Some(1));
+
+    // Back from a branch after a change of key.
+    let mut w = World::new();
+    let mut line = vec![w.publish(1, None, &["a"])];
+    for n in 0..60 {
+        let names = if n % 2 == 0 { &["a", "b"][..] } else { &["a", "b", "c"] };
+        line.push(w.publish(1, line.last(), names));
+    }
+    let side = w.publish(1, Some(&line[58]), &["a", "b", "x"]);
+    w.change(2, Some(1), 3, 4, line.last());
+    let keys = w.keys();
+    let source = Counting(&w.all, Default::default());
+    let followed = follow(&source, &keys, Some(&side), &[], &line[60].id, NOW).unwrap();
+    assert!(followed.back.is_some());
+    let states: BTreeSet<Sha256Hash> = line.iter().map(|head| head.id).collect();
+    let read = source.1.take();
+    assert!(read.iter().filter(|(id, _)| states.contains(id)).all(|(_, n)| *n == 1));
+}
+
+fn head_of(w: &World, id: &Sha256Hash) -> bool {
+    head(&w.all, &w.keys(), id).is_ok()
+}
+
 #[test]
 fn a_change_becomes_final() {
     for planned in [None, Some(1)] {

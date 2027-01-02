@@ -5,18 +5,21 @@
 //! `earlier` is checked as well, but not used yet: it is worth it only over a network.
 
 use std::{
-    cell::Cell,
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
+    ops::Deref,
+    rc::Rc,
 };
 
 use kernoid_core::{Sha256Hash, log::DeviceId};
-use kernoid_crypt::signed::Signed;
+use kernoid_crypt::{pq::HybridVerifyingKey, signed::Signed};
 
 use crate::{
     Source,
     catalogue::{Catalogue, ContentError, PARTS_MOST},
     keys::Keys,
     list::{ENDS_MOST, KeyChange, ListError, State, read, verify},
+    listed::{Latest, Listed},
 };
 
 /// How far ahead of the own clock a state may be dated.
@@ -34,8 +37,12 @@ pub struct Head {
 impl Head {
     /// The newest state up to this one whose number is divisible by 100.
     pub(crate) fn hundred(&self) -> Option<Sha256Hash> {
-        if self.state.number.is_multiple_of(100) { Some(self.id) } else { self.state.earlier }
+        hundred(&self.id, &self.state)
     }
+}
+
+fn hundred(id: &Sha256Hash, state: &State) -> Option<Sha256Hash> {
+    if state.number.is_multiple_of(100) { Some(*id) } else { state.earlier }
 }
 
 /// Why a state is refused.
@@ -117,51 +124,194 @@ pub struct Followed {
     pub back: Option<Option<Box<Head>>>,
 }
 
-/// A state whose form, key and signature are right, and the place of its key.
-struct Link {
+/// A state as it was signed.
+struct Form {
     signed: Signed,
     state: State,
+    /// Why its form is wrong. Then only what leads on from it can be used.
+    wrong: Option<Refused>,
+    /// Whether the signature was found right.
+    verified: Cell<bool>,
+}
+
+/// A state whose form, key and signature are right, and the place of its key.
+#[derive(Clone)]
+struct Link {
+    form: Rc<Form>,
     place: usize,
     /// Why it cannot count, whatever it leads to. Then only `previous` and `number` say anything.
     fault: Option<Refused>,
 }
 
-/// Reads a state and says whether its form is wrong. Then only what leads on from it can be used.
-fn form(source: &impl Source, id: &Sha256Hash) -> Result<(Signed, State, Option<Refused>), Refused> {
-    let json = source.signed(id).map_err(|e| ListError::Unreadable("state", e))?.ok_or(ListError::Missing("state"))?;
-    match read::<State>(&json, id) {
-        Ok((signed, state)) => {
-            let parts = state.parts.is_power_of_two() && state.parts <= PARTS_MOST;
-            let why = || Refused::Form(ListError::Unreadable("state", format!("{} parts", state.parts)));
-            let fault = (!parts).then(why);
-            Ok((signed, state, fault))
-        }
-        Err(why @ ListError::Unreadable(..)) => {
-            let (signed, state) = State::without_form(&json, id).ok_or(why.clone())?;
-            Ok((signed, state, Some(Refused::Form(why))))
-        }
-        Err(why) => Err(why.into()),
+impl Deref for Link {
+    type Target = Form;
+
+    fn deref(&self) -> &Form {
+        &self.form
     }
 }
 
-/// Reads a state and checks what can be told from it alone and the list's keys.
-fn link(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Link, Refused> {
-    let (signed, state, fault) = form(source, id)?;
-    if state.list != keys.list() {
-        return Err(ListError::Other("state").into());
+/// A [`Head`] as it is used here: what states have in common is there once.
+#[derive(Clone)]
+struct Stood {
+    id: Sha256Hash,
+    form: Rc<Form>,
+    entries: Rc<Listed>,
+}
+
+impl Stood {
+    fn of(head: &Head) -> Self {
+        let Head { id, signed, state, entries } = head;
+        let form = Form { signed: signed.clone(), state: state.clone(), wrong: None, verified: Cell::new(false) };
+        Stood { id: *id, form: Rc::new(form), entries: Rc::new(entries.into()) }
     }
-    let Some(place) = keys.place(signed.key()) else {
-        // The id covers the device, not the key beside the event: another key there may be anybody's work.
-        let named = signed.key().hex().parse().is_ok_and(|device: DeviceId| device == *signed.event().device());
-        if let Some(key) = keys.void(signed.key()) {
-            verify::<State>(&signed, key)?;
-            let fault = Some(Refused::VoidKey(state.number));
-            return Ok(Link { signed, state, place: 0, fault });
+
+    fn state(&self) -> &State {
+        &self.form.state
+    }
+
+    fn into_head(self) -> Head {
+        let entries = Rc::try_unwrap(self.entries).unwrap_or_else(|entries| entries.as_ref().clone());
+        let Form { signed, state, .. } = self.form.as_ref();
+        Head { id: self.id, signed: signed.clone(), state: state.clone(), entries: entries.into_catalogue() }
+    }
+}
+
+/// The states that one leads to by `previous`, itself first.
+struct Line {
+    ids: Vec<Sha256Hash>,
+    all: BTreeSet<Sha256Hash>,
+}
+
+/// What a source has of a list, seen with these keys. In one run each state is read and verified once; what is missing or
+/// damaged is looked for again.
+struct View<'a, S> {
+    source: &'a S,
+    keys: &'a Keys,
+    forms: Rc<RefCell<BTreeMap<Sha256Hash, Rc<Form>>>>,
+    latest: Rc<Latest>,
+    /// These depend on the keys.
+    links: RefCell<BTreeMap<Sha256Hash, Link>>,
+    lines: RefCell<BTreeMap<Sha256Hash, Rc<Line>>>,
+}
+
+impl<'a, S: Source> View<'a, S> {
+    fn new(source: &'a S, keys: &'a Keys) -> Self {
+        let (links, lines) = Default::default();
+        View { source, keys, forms: Rc::default(), latest: Rc::default(), links, lines }
+    }
+
+    /// The same source with other keys.
+    fn with<'b>(&'b self, keys: &'b Keys) -> View<'b, S> {
+        View { forms: self.forms.clone(), latest: self.latest.clone(), ..View::new(self.source, keys) }
+    }
+
+    /// Reads a state, whether its form is right or not.
+    fn form(&self, id: &Sha256Hash) -> Result<Rc<Form>, Refused> {
+        if let Some(form) = self.forms.borrow().get(id) {
+            return Ok(form.clone());
         }
-        return Err(if named { Refused::ForeignKey(state.number) } else { ListError::Signature("state").into() });
-    };
-    verify::<State>(&signed, &keys.epochs()[place].key)?;
-    Ok(Link { signed, state, place, fault })
+        let json = self.source.signed(id).map_err(|e| ListError::Unreadable("state", e))?;
+        let json = json.ok_or(ListError::Missing("state"))?;
+        let (signed, state, wrong) = match read::<State>(&json, id) {
+            Ok((signed, state)) => {
+                let parts = state.parts.is_power_of_two() && state.parts <= PARTS_MOST;
+                let why = || Refused::Form(ListError::Unreadable("state", format!("{} parts", state.parts)));
+                let wrong = (!parts).then(why);
+                (signed, state, wrong)
+            }
+            Err(why @ ListError::Unreadable(..)) => {
+                let (signed, state) = State::without_form(&json, id).ok_or(why.clone())?;
+                (signed, state, Some(Refused::Form(why)))
+            }
+            Err(why) => return Err(why.into()),
+        };
+        let form = Rc::new(Form { signed, state, wrong, verified: Cell::new(false) });
+        self.forms.borrow_mut().insert(*id, form.clone());
+        Ok(form)
+    }
+
+    /// Checks the signature with the key that the state itself names.
+    fn verify(&self, form: &Form, key: &HybridVerifyingKey) -> Result<(), Refused> {
+        if !form.verified.get() {
+            verify::<State>(&form.signed, key)?;
+            form.verified.set(true);
+        }
+        Ok(())
+    }
+
+    /// Reads a state and checks what can be told from it alone and the list's keys.
+    fn link(&self, id: &Sha256Hash) -> Result<Link, Refused> {
+        if let Some(link) = self.links.borrow().get(id) {
+            return Ok(link.clone());
+        }
+        let link = self.new_link(id)?;
+        self.links.borrow_mut().insert(*id, link.clone());
+        Ok(link)
+    }
+
+    fn new_link(&self, id: &Sha256Hash) -> Result<Link, Refused> {
+        let (form, keys) = (self.form(id)?, self.keys);
+        let Form { signed, state, .. } = form.as_ref();
+        if state.list != keys.list() {
+            return Err(ListError::Other("state").into());
+        }
+        let Some(place) = keys.place(signed.key()) else {
+            // The id covers the device, not the key beside the event: another key there may be anybody's work.
+            let named = signed.key().hex().parse().is_ok_and(|device: DeviceId| device == *signed.event().device());
+            if let Some(key) = keys.void(signed.key()) {
+                self.verify(&form, key)?;
+                let fault = Some(Refused::VoidKey(state.number));
+                return Ok(Link { form, place: 0, fault });
+            }
+            return Err(if named { Refused::ForeignKey(state.number) } else { ListError::Signature("state").into() });
+        };
+        self.verify(&form, &keys.epochs()[place].key)?;
+        let fault = form.wrong.clone();
+        Ok(Link { form, place, fault })
+    }
+
+    fn entries(&self, state: &State) -> Result<Listed, Refused> {
+        Listed::read(self.source, &self.latest, &state.index, state.parts, state.count)
+            .map_err(|e| Refused::Content(state.number, e))
+    }
+
+    /// The states that `tip` leads to by `previous`.
+    fn by_previous(&self, tip: &Sha256Hash) -> Result<Rc<Line>, Refused> {
+        if let Some(line) = self.lines.borrow().get(tip) {
+            return Ok(line.clone());
+        }
+        let (mut ids, mut next) = (Vec::new(), *tip);
+        while next != self.keys.list() {
+            ids.push(next);
+            next = self.link(&next)?.state.previous;
+        }
+        let line = Rc::new(Line { all: ids.iter().copied().collect(), ids });
+        self.lines.borrow_mut().insert(*tip, line.clone());
+        Ok(line)
+    }
+
+    /// Where a reader stands that took the state `id`: there, or, if changes of key made it void, at the last state before
+    /// it that counts; `None` for the start.
+    fn standing(&self, id: &Sha256Hash) -> Result<Option<Sha256Hash>, Refused> {
+        let (keys, mut id) = (self.keys, *id);
+        while id != keys.list() {
+            let form = self.form(&id)?;
+            // A key that is not there any more was one of an emergency, beaten by a planned change.
+            if let Some(place) = keys.place(form.signed.key()) {
+                // Damage, not a void state: going back for it would let an old copy pass as the newest.
+                self.verify(&form, &keys.epochs()[place].key)?;
+                let Some(next) = keys.epochs().get(place + 1) else { return Ok(Some(id)) };
+                let last = next.last.expect("only the first key has none before it");
+                // Whether one of them has a fault of its own is another question: the change counts all the same.
+                if self.by_previous(&last)?.all.contains(&id) {
+                    return Ok(Some(id));
+                }
+            }
+            id = form.state.previous;
+        }
+        Ok(None)
+    }
 }
 
 /// An end of a branch that leads to others or settles them.
@@ -176,7 +326,7 @@ struct Answer {
 
 /// The states that lead to those asked for, and which of them count.
 struct Chains<'a, S> {
-    source: &'a S,
+    view: &'a View<'a, S>,
     keys: &'a Keys,
     links: BTreeMap<Sha256Hash, Link>,
     /// Of each state that counts, the newest one up to it whose number is divisible by 100. Of the others, the lowest
@@ -184,16 +334,29 @@ struct Chains<'a, S> {
     counts: BTreeMap<Sha256Hash, Result<Option<Sha256Hash>, Refused>>,
     /// States of which it cannot be told whether they count, and why. Only a lenient `read` goes on without them.
     unknown: BTreeMap<Sha256Hash, Refused>,
+    /// States behind which something is missing, so that [`Chains::load`] fails for them, too.
+    lacking: BTreeSet<Sha256Hash>,
 }
 
 impl<'a, S: Source> Chains<'a, S> {
-    fn new(source: &'a S, keys: &'a Keys) -> Self {
-        Chains { source, keys, links: BTreeMap::new(), counts: BTreeMap::new(), unknown: BTreeMap::new() }
+    fn new(view: &'a View<'a, S>) -> Self {
+        let (links, counts, unknown, lacking) = Default::default();
+        Chains { view, keys: view.keys, links, counts, unknown, lacking }
+    }
+
+    /// Whether [`Chains::load`] works for `tip`. If it does not, that is remembered for all states that lead to what is
+    /// missing: so always ask with the same `known`, or [`Chains::forget`] it before.
+    fn loads(&mut self, tip: &Sha256Hash, known: Option<&Stood>) -> bool {
+        !self.lacking.contains(tip) && self.load(tip, known).is_ok()
+    }
+
+    fn forget(&mut self) {
+        self.lacking.clear();
     }
 
     /// Reads `tip` and all states it leads to, by `previous` and by `resumes` – or only down to `known`, which was taken
     /// before, if no contradiction was resolved after it.
-    fn load(&mut self, tip: &Sha256Hash, known: Option<&Head>) -> Result<(), Refused> {
+    fn load(&mut self, tip: &Sha256Hash, known: Option<&Stood>) -> Result<(), Refused> {
         let read = self.read(tip, known, false);
         if read.is_err() {
             // What was read on the way to something missing leads nowhere.
@@ -203,31 +366,42 @@ impl<'a, S: Source> Chains<'a, S> {
         read
     }
 
-    fn read(&mut self, tip: &Sha256Hash, known: Option<&Head>, lenient: bool) -> Result<(), Refused> {
+    fn read(&mut self, tip: &Sha256Hash, known: Option<&Stood>, lenient: bool) -> Result<(), Refused> {
         // Once there are branches, all is needed down to where they part.
-        let (mut open, mut branches) = (vec![(*tip, false)], false);
-        while let Some((id, end)) = open.pop() {
+        let (mut open, mut branches) = (vec![(*tip, false, None)], false);
+        let mut from = BTreeMap::new();
+        while let Some((id, end, by)) = open.pop() {
             if id == self.keys.list() || self.links.contains_key(&id) {
                 continue;
             }
-            let link = match link(self.source, self.keys, &id) {
+            let link = match self.view.link(&id) {
                 // Without it, the state that names it as an end does not count.
                 Err(Refused::ForeignKey(_)) if end => continue,
                 Err(why) if lenient => {
                     self.unknown.insert(id, why);
                     continue;
                 }
-                link => link?,
+                Err(why) => {
+                    // Whoever starts before `known` does not come here.
+                    let mut next = by;
+                    while let Some(id) = next.filter(|id| known.is_none_or(|known| known.id != *id)) {
+                        self.lacking.insert(id);
+                        next = from.get(&id).copied();
+                    }
+                    return Err(why);
+                }
+                Ok(link) => link,
             };
+            from.extend(by.map(|by| (id, by)));
             let (previous, ends) = (link.state.previous, link.state.resumes.clone());
             self.links.insert(id, link);
             if let Some(known) = known.filter(|known| known.id == id && !branches) {
-                self.counts.insert(id, Ok(known.hundred()));
+                self.counts.insert(id, Ok(hundred(&known.id, known.state())));
                 break;
             }
             branches |= ends.is_some();
-            open.extend(ends.into_iter().flatten().map(|end| (end, true)));
-            open.push((previous, false));
+            open.extend(ends.into_iter().flatten().map(|end| (end, true, Some(id))));
+            open.push((previous, false, Some(id)));
         }
         // What a state leads to has a lower number, or the state does not count.
         let new = self.links.iter().filter(|(id, _)| !self.counts.contains_key(id));
@@ -254,7 +428,8 @@ impl<'a, S: Source> Chains<'a, S> {
     }
 
     /// Whether a state counts, when all with a lower number have been judged.
-    fn judge(&self, id: &Sha256Hash, Link { state, place, fault, .. }: &Link) -> Result<Option<Sha256Hash>, Refused> {
+    fn judge(&self, id: &Sha256Hash, link: &Link) -> Result<Option<Sha256Hash>, Refused> {
+        let (Link { place, fault, .. }, state) = (link, &link.state);
         if let Some(fault) = fault {
             return Err(fault.clone());
         }
@@ -329,14 +504,14 @@ impl<'a, S: Source> Chains<'a, S> {
     /// The newest state up to `tip` that counts: a later one at fault hides nothing of it.
     fn newest_good(&self, tip: &Sha256Hash) -> Option<Sha256Hash> {
         let good = self.line(tip).find(|(id, _)| matches!(self.counts.get(id), Some(Ok(_))))?.0;
-        (standing(self.source, self.keys, &good) == Ok(Some(good))).then_some(good)
+        (self.view.standing(&good) == Ok(Some(good))).then_some(good)
     }
 
     /// The ends of the branches that `tip` tells a reader at `mine` of: itself if it counts. One with a fault of the chain
     /// stands for the newest one before it that counts. And whatever the fault is: what the faulty states after the last
     /// good one were to join are branches, too.
     /// `left`: how many ends out of `resumes` are still followed.
-    fn told_by(&self, tip: &Sha256Hash, mine: Option<&Head>, left: &mut usize) -> BTreeSet<Sha256Hash> {
+    fn told_by(&self, tip: &Sha256Hash, mine: Option<&Stood>, left: &mut usize) -> BTreeSet<Sha256Hash> {
         let own: BTreeSet<Sha256Hash> = mine.iter().flat_map(|mine| self.line(&mine.id)).map(|(id, _)| id).collect();
         let (mut open, mut seen, mut ends) = (vec![*tip], BTreeSet::new(), BTreeSet::new());
         while let Some(id) = open.pop() {
@@ -358,8 +533,8 @@ impl<'a, S: Source> Chains<'a, S> {
                 }
                 // A void state says nothing.
                 let old = link.place + 1 < self.keys.epochs().len();
-                let void = matches!(link.fault, Some(Refused::VoidKey(_)))
-                    || old && standing(self.source, self.keys, id) != Ok(Some(*id));
+                let void =
+                    matches!(link.fault, Some(Refused::VoidKey(_))) || old && self.view.standing(id) != Ok(Some(*id));
                 if !void {
                     open.extend(joined(&link.state, left));
                 }
@@ -369,14 +544,14 @@ impl<'a, S: Source> Chains<'a, S> {
     }
 
     /// Why a reader at `mine` cannot take the content of a state that counts: because of a fault, or because it is missing.
-    fn content_fails(&self, id: &Sha256Hash, mine: Option<&Head>) -> Option<Refused> {
+    fn content_fails(&self, id: &Sha256Hash, mine: Option<&Stood>) -> Option<Refused> {
         let before = mine.and_then(|mine| self.shared(&mine.id, id)).map(|id| self.head(&id)).transpose();
         let checked = before.and_then(|before| self.check(&self.head(id)?, before.as_ref()));
         checked.err()
     }
 
     /// Which of these ends answers which (protocol, 4.4).
-    fn answers(&self, ends: impl Iterator<Item = Sha256Hash>, mine: Option<&Head>) -> Vec<Answer> {
+    fn answers(&self, ends: impl Iterator<Item = Sha256Hash>, mine: Option<&Stood>) -> Vec<Answer> {
         let all: BTreeSet<Sha256Hash> = ends.collect();
         let of = |end: &Sha256Hash| {
             let mut others: BTreeSet<_> = all.iter().filter(|other| self.settles(end, other)).copied().collect();
@@ -398,7 +573,7 @@ impl<'a, S: Source> Chains<'a, S> {
     /// Whether the state `id` has every work of the end `other`, as far as that one's entries can be had.
     fn keeps(&self, id: &Sha256Hash, other: &Sha256Hash) -> bool {
         match (self.entries(id), self.entries(other)) {
-            (Ok(new), Ok(old)) => old.without(&new).next().is_none(),
+            (Ok(new), Ok(old)) => old.gone_from(&new).is_none(),
             _ => true,
         }
     }
@@ -445,15 +620,15 @@ impl<'a, S: Source> Chains<'a, S> {
 
     /// Whether nobody who stood at `other` loses anything with `new`: it leads there, or alone of both resolves a
     /// contradiction and has all works of that branch. Only a higher number is taken then.
-    fn covers(&self, new: &Head, other: &Sha256Hash) -> bool {
+    fn covers(&self, new: &Stood, other: &Sha256Hash) -> bool {
         if self.leads_to(&new.id, other) {
             return true;
         }
-        let higher = self.links.get(other).is_some_and(|link| link.state.number < new.state.number);
+        let higher = self.links.get(other).is_some_and(|link| link.state.number < new.state().number);
         // Entries that nobody has cannot be waited for: one signed state without any would block for ever.
         higher
             && self.resumed(&new.id, other)
-            && self.entries(other).map_or(true, |entries| entries.without(&new.entries).next().is_none())
+            && self.entries(other).map_or(true, |entries| entries.gone_from(&new.entries).is_none())
     }
 
     /// The same for a state that was only read, not taken.
@@ -462,22 +637,20 @@ impl<'a, S: Source> Chains<'a, S> {
             || self.resumed(new, other) && self.head(new).is_ok_and(|new| self.covers(&new, other))
     }
 
-    fn entries(&self, id: &Sha256Hash) -> Result<Catalogue, Refused> {
-        let state = &self.links.get(id).ok_or(ListError::Missing("state"))?.state;
-        Catalogue::read(self.source, &state.index, state.parts, state.count)
-            .map_err(|e| Refused::Content(state.number, e))
+    fn entries(&self, id: &Sha256Hash) -> Result<Listed, Refused> {
+        self.view.entries(&self.links.get(id).ok_or(ListError::Missing("state"))?.state)
     }
 
-    fn head(&self, id: &Sha256Hash) -> Result<Head, Refused> {
-        let Link { signed, state, .. } = &self.links[id];
-        Ok(Head { id: *id, signed: signed.clone(), state: state.clone(), entries: self.entries(id)? })
+    fn head(&self, id: &Sha256Hash) -> Result<Stood, Refused> {
+        Ok(Stood { id: *id, form: self.links[id].form.clone(), entries: Rc::new(self.entries(id)?) })
     }
 
     /// Checks the entries of `new` for a reader who stood at `before`, and against the branches of each contradiction
     /// resolved since then. Gives the ends whose entries could not be had.
-    fn check(&self, new: &Head, before: Option<&Head>) -> Result<Vec<Sha256Hash>, Refused> {
+    fn check(&self, new: &Stood, before: Option<&Stood>) -> Result<Vec<Sha256Hash>, Refused> {
         check_content(new, before)?;
-        let content = |e| Refused::Content(new.state.number, e);
+        let number = new.state().number;
+        let content = |e| Refused::Content(number, e);
         let mut unchecked = Vec::new();
         for (_, link) in self.line(&new.id).take_while(|(id, _)| before.is_none_or(|before| before.id != *id)) {
             for end in link.state.resumes.iter().flatten() {
@@ -489,10 +662,8 @@ impl<'a, S: Source> Chains<'a, S> {
                             && let Ok(Some(before)) = readable_before(self, end)
                         {
                             // Only what is new is compared with that one: a work gone since is none of a named end.
-                            let mut before = before.entries;
-                            before.entries.retain(|work, _| new.entries.entries.contains_key(work));
-                            let before = (link.state.number - 1, &before);
-                            new.entries.check_after(new.state.number, Some(before)).map_err(content)?;
+                            let before = (link.state.number - 1, before.entries.as_ref());
+                            new.entries.check_dates(number, Some(before)).map_err(content)?;
                         }
                         continue;
                     }
@@ -503,10 +674,9 @@ impl<'a, S: Source> Chains<'a, S> {
                 };
                 if *end == link.state.previous {
                     // What came from another branch is new in the state that brought it in.
-                    new.entries
-                        .check_after(new.state.number, Some((link.state.number - 1, &entries)))
-                        .map_err(content)?;
-                } else if let Some(gone) = entries.without(&new.entries).next() {
+                    let before = (link.state.number - 1, &entries);
+                    new.entries.check_after(number, Some(before)).map_err(content)?;
+                } else if let Some(gone) = entries.gone_from(&new.entries) {
                     return Err(content(ContentError::Disappeared(gone)));
                 }
             }
@@ -515,45 +685,9 @@ impl<'a, S: Source> Chains<'a, S> {
     }
 }
 
-/// The states that `tip` leads to by `previous`, itself first.
-fn by_previous(source: &impl Source, keys: &Keys, tip: &Sha256Hash) -> Result<Vec<Sha256Hash>, Refused> {
-    let (mut line, mut next) = (Vec::new(), *tip);
-    while next != keys.list() {
-        line.push(next);
-        next = link(source, keys, &next)?.state.previous;
-    }
-    Ok(line)
-}
-
-/// Where a reader stands that took the state `id`: there, or, if changes of key made it void, at the last state before it
-/// that counts; `None` for the start.
-fn standing(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Option<Sha256Hash>, Refused> {
-    let mut counting: BTreeMap<usize, BTreeSet<Sha256Hash>> = BTreeMap::new();
-    let mut id = *id;
-    while id != keys.list() {
-        let (signed, state, _) = form(source, &id)?;
-        // A key that is not there any more was one of an emergency, beaten by a planned change.
-        if let Some(place) = keys.place(signed.key()) {
-            // Damage, not a void state: going back for it would let an old copy pass as the newest.
-            verify::<State>(&signed, &keys.epochs()[place].key)?;
-            let Some(next) = keys.epochs().get(place + 1) else { return Ok(Some(id)) };
-            let last = next.last.expect("only the first key has none before it");
-            if let Entry::Vacant(open) = counting.entry(place) {
-                // Whether one of them has a fault of its own is another question: the change counts all the same.
-                open.insert(by_previous(source, keys, &last)?.into_iter().collect());
-            }
-            if counting[&place].contains(&id) {
-                return Ok(Some(id));
-            }
-        }
-        id = state.previous;
-    }
-    Ok(None)
-}
-
 /// Reads a state that was taken before, with its entries.
 pub fn head(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Head, Refused> {
-    match link(source, keys, id)?.fault {
+    match View::new(source, keys).link(id)?.fault {
         Some(fault) => Err(fault),
         None => taken(source, id),
     }
@@ -561,7 +695,7 @@ pub fn head(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Head, 
 
 /// Whether the changes of key let a state count.
 pub fn stands(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> bool {
-    standing(source, keys, id).is_ok_and(|stands| stands == Some(*id))
+    View::new(source, keys).standing(id).is_ok_and(|stands| stands == Some(*id))
 }
 
 /// Reads a state the reader took before, when other keys may have counted: only the hashes are checked.
@@ -576,19 +710,22 @@ pub fn taken(source: &impl Source, id: &Sha256Hash) -> Result<Head, Refused> {
 /// Where a list stands whose newest state here is `tip`, with everything before it checked as a reader would who comes
 /// new – but for the date, so that its keeper can go on after a clock was wrong. `None` if no state counts.
 pub fn own(source: &impl Source, keys: &Keys, tip: &Sha256Hash) -> Result<Option<Head>, Refused> {
-    let Some(stands) = standing(source, keys, tip)? else { return Ok(None) };
-    let mut chains = Chains::new(source, keys);
+    let view = View::new(source, keys);
+    let Some(stands) = view.standing(tip)? else { return Ok(None) };
+    let mut chains = Chains::new(&view);
     chains.load(&stands, None)?;
     chains.counts[&stands].clone()?;
     let head = chains.head(&stands)?;
     check_content(&head, None)?;
-    Ok(Some(head))
+    Ok(Some(head.into_head()))
 }
 
-fn check_content(new: &Head, before: Option<&Head>) -> Result<(), Refused> {
-    let content = |e| Refused::Content(new.state.number, e);
-    new.entries.check_after(new.state.number, before.map(|b| (b.state.number, &b.entries))).map_err(content)?;
-    new.entries.check_shelves(&new.state.shelves).map_err(content)
+fn check_content(new: &Stood, before: Option<&Stood>) -> Result<(), Refused> {
+    let state = new.state();
+    let content = |e| Refused::Content(state.number, e);
+    let before = before.map(|before| (before.state().number, before.entries.as_ref()));
+    new.entries.check_after(state.number, before).map_err(content)?;
+    new.entries.check_shelves(&state.shelves).map_err(content)
 }
 
 /// Compares the state `tip` with the reader's own. `source` gives the objects of both sides. `others` are the ends of
@@ -601,7 +738,8 @@ pub fn follow(
     tip: &Sha256Hash,
     now_ms: u64,
 ) -> Result<Followed, Refused> {
-    follow_in(&mut Chains::new(source, keys), false, mine, others, tip, now_ms)
+    let view = View::new(source, keys);
+    follow_in(&mut Chains::new(&view), false, mine.map(Stood::of).as_ref(), others, tip, now_ms)
 }
 
 /// Compares each of `tips` with the reader's own state, as [`follow`] does. What they share is read and checked once: there
@@ -614,8 +752,9 @@ pub fn follow_each(
     tips: &[Sha256Hash],
     now_ms: u64,
 ) -> Vec<Result<Followed, Refused>> {
-    let mut chains = Chains::new(source, keys);
-    let mut all: Vec<_> = tips.iter().map(|tip| follow_in(&mut chains, true, Some(mine), &[], tip, now_ms)).collect();
+    let view = View::new(source, keys);
+    let (mut chains, mine) = (Chains::new(&view), Stood::of(mine));
+    let mut all: Vec<_> = tips.iter().map(|tip| follow_in(&mut chains, true, Some(&mine), &[], tip, now_ms)).collect();
     // Those the reader could take one by one contradict each other if they part later.
     let on: Vec<(usize, Sha256Hash, bool)> = (all.iter().enumerate())
         .filter(|(_, found)| match found {
@@ -651,13 +790,12 @@ pub fn follow_each(
 /// Where a reader goes back to: the newest good state up to `tip`, and the ends joined there whose entries could not be had.
 /// Good is what somebody takes who stands at the newest good state before it (protocol, 4.4). So all states are compared
 /// from the oldest on, as far as there are entries. It fails if that cannot be told of one that is newer.
-fn good_before(
-    source: &impl Source,
-    keys: &Keys,
+fn good_before<S: Source>(
+    view: &View<S>,
     tip: &Sha256Hash,
     now_ms: u64,
-) -> Result<Option<(Head, Vec<Sha256Hash>)>, Refused> {
-    let mut chains = Chains::new(source, keys);
+) -> Result<Option<(Stood, Vec<Sha256Hash>)>, Refused> {
+    let mut chains = Chains::new(view);
     if chains.load(tip, None).is_err() {
         chains.load_line(tip)?;
         // Behind a stranger's key nobody goes back.
@@ -666,9 +804,9 @@ fn good_before(
         }
     }
     let line: Vec<Sha256Hash> = chains.line(tip).map(|(id, _)| id).collect();
-    let (mut good, mut unclear) = (None::<(Head, Vec<Sha256Hash>)>, None);
+    let (mut good, mut unclear) = (None::<(Stood, Vec<Sha256Hash>)>, None);
     for id in line.iter().rev().filter(|id| chains.counts[id].is_ok()) {
-        let Link { signed, state, .. } = &chains.links[id];
+        let Form { signed, state, .. } = chains.links[id].form.as_ref();
         // Whatever its content is.
         if signed.event().time.wall_ms > now_ms.saturating_add(AHEAD_MS) {
             unclear = Some(Refused::Future(state.number));
@@ -688,7 +826,7 @@ fn good_before(
 }
 
 /// The newest state before `id` that counts and whose entries make a list.
-fn readable_before<S: Source>(chains: &Chains<S>, id: &Sha256Hash) -> Result<Option<Head>, Refused> {
+fn readable_before<S: Source>(chains: &Chains<S>, id: &Sha256Hash) -> Result<Option<Stood>, Refused> {
     for (before, _) in chains.line(id).skip(1).filter(|(id, _)| chains.counts.get(id).is_none_or(Result::is_ok)) {
         match chains.head(&before) {
             Err(why) if why.breaks_a_rule() => {}
@@ -700,55 +838,55 @@ fn readable_before<S: Source>(chains: &Chains<S>, id: &Sha256Hash) -> Result<Opt
 
 /// Two changes of key contradict each other: whoever has a state of the keys before goes to what the states of all of them
 /// go on from, forward or back. Whoever has one of the new keys stays.
-fn in_dispute(source: &impl Source, keys: &Keys, mine: &Head, now_ms: u64) -> Result<Followed, Refused> {
+fn in_dispute<S: Source>(view: &View<S>, mine: &Stood, now_ms: u64) -> Result<Followed, Refused> {
+    let (keys, signer) = (view.keys, mine.form.signed.key());
     let stays = Followed { outcome: Outcome::Refused(Refused::KeysDisputed), back: None };
-    if keys.place(mine.signed.key()).is_none() && keys.void(mine.signed.key()).is_none() {
+    if keys.place(signer).is_none() && keys.void(signer).is_none() {
         return Ok(stays);
     }
     // What is missing shows nothing.
-    let Ok(before) = before_dispute(source, keys) else { return Ok(stays) };
+    let Ok(before) = before_dispute(view) else { return Ok(stays) };
     let Some(before) = before else { return Ok(Followed { back: Some(None), ..stays }) };
     let undisputed = keys.undisputed();
-    let Ok(good) = good_before(source, &undisputed, &before, now_ms) else { return Ok(stays) };
+    let undisputed = view.with(&undisputed);
+    let Ok(good) = good_before(&undisputed, &before, now_ms) else { return Ok(stays) };
     let Some((good, unchecked)) = good else { return Ok(Followed { back: Some(None), ..stays }) };
     if good.id == mine.id {
         return Ok(stays);
     }
-    let (Ok(own), Ok(line)) = (by_previous(source, keys, &mine.id), by_previous(source, keys, &good.id)) else {
+    let (Ok(own), Ok(line)) = (view.by_previous(&mine.id), view.by_previous(&good.id)) else {
         return Ok(stays);
     };
-    if own.contains(&good.id) {
-        return Ok(Followed { back: Some(Some(Box::new(good))), ..stays });
+    if own.all.contains(&good.id) {
+        return Ok(Followed { back: Some(Some(Box::new(good.into_head()))), ..stays });
     }
     // Whoever stands below goes on to it. Whoever stands on a branch goes back to where it parts first.
-    let back = if line.contains(&mine.id) {
+    let back = if line.all.contains(&mine.id) {
         None
     } else {
-        match own.iter().find(|id| line.contains(id)) {
+        match own.ids.iter().find(|id| line.all.contains(id)) {
             None => Some(None),
-            Some(id) => match good_before(source, &undisputed, id, now_ms) {
-                Ok(base) => Some(base.map(|(base, _)| Box::new(base))),
+            Some(id) => match good_before(&undisputed, id, now_ms) {
+                Ok(base) => Some(base.map(|(base, _)| Box::new(base.into_head()))),
                 Err(_) => return Ok(stays),
             },
         }
     };
     let passed = Some(Refused::KeysDisputed);
-    Ok(Followed { outcome: Outcome::Taken { head: Box::new(good), passed, unchecked, apart: None }, back })
+    Ok(Followed { outcome: Outcome::Taken { head: Box::new(good.into_head()), passed, unchecked, apart: None }, back })
 }
 
 /// The newest state that the states of all changes of key in dispute go on from: what stood before stays valid.
-fn before_dispute(source: &impl Source, keys: &Keys) -> Result<Option<Sha256Hash>, Refused> {
+fn before_dispute<S: Source>(view: &View<S>) -> Result<Option<Sha256Hash>, Refused> {
     let mut shared: Option<Vec<Sha256Hash>> = None;
-    for id in &keys.disputed {
+    for id in &view.keys.disputed {
         const WHAT: &str = "change of key";
-        let json = source.signed(id).map_err(|e| ListError::Unreadable(WHAT, e))?.ok_or(ListError::Missing(WHAT))?;
-        let line = by_previous(source, keys, &read::<KeyChange>(&json, id)?.1.last)?;
+        let json = view.source.signed(id).map_err(|e| ListError::Unreadable(WHAT, e))?;
+        let json = json.ok_or(ListError::Missing(WHAT))?;
+        let line = view.by_previous(&read::<KeyChange>(&json, id)?.1.last)?;
         shared = Some(match shared {
-            None => line,
-            Some(before) => {
-                let line = BTreeSet::from_iter(line);
-                before.into_iter().filter(|id| line.contains(id)).collect()
-            }
+            None => line.ids.clone(),
+            Some(before) => before.into_iter().filter(|id| line.all.contains(id)).collect(),
         });
     }
     Ok(shared.and_then(|line| line.first().copied()))
@@ -759,36 +897,36 @@ fn before_dispute(source: &impl Source, keys: &Keys) -> Result<Option<Sha256Hash
 fn follow_in<S: Source>(
     chains: &mut Chains<S>,
     whole: bool,
-    mine: Option<&Head>,
+    mine: Option<&Stood>,
     others: &[Sha256Hash],
     tip: &Sha256Hash,
     now_ms: u64,
 ) -> Result<Followed, Refused> {
-    let (source, keys) = (chains.source, chains.keys);
+    let (view, keys) = (chains.view, chains.keys);
     if !keys.disputed.is_empty() {
         if let Some(mine) = mine {
-            return if whole { Err(Refused::KeysDisputed) } else { in_dispute(source, keys, mine, now_ms) };
+            return if whole { Err(Refused::KeysDisputed) } else { in_dispute(view, mine, now_ms) };
         }
         // Whoever has nothing yet takes what stood before.
-        let Some(before) = before_dispute(source, keys)? else { return Err(Refused::KeysDisputed) };
-        let good = good_before(source, &keys.undisputed(), &before, now_ms)?;
+        let Some(before) = before_dispute(view)? else { return Err(Refused::KeysDisputed) };
+        let good = good_before(&view.with(&keys.undisputed()), &before, now_ms)?;
         let Some((head, unchecked)) = good else { return Err(Refused::KeysDisputed) };
         let passed = Some(Refused::KeysDisputed);
-        let outcome = Outcome::Taken { head: Box::new(head), passed, unchecked, apart: None };
+        let outcome = Outcome::Taken { head: Box::new(head.into_head()), passed, unchecked, apart: None };
         return Ok(Followed { outcome, back: None });
     }
     let mut base = mine.cloned();
     let mut back = None;
     if let Some(own) = mine {
-        let stands = standing(source, keys, &own.id)?;
+        let stands = view.standing(&own.id)?;
         if stands != Some(own.id) {
             // The newest change of key says where to, also if the reader never took that state (protocol, 4.4).
             let last = keys.newest().last.filter(|last| *last != keys.list());
             base = match last.or(stands) {
-                Some(id) => good_before(source, keys, &id, now_ms)?.map(|(good, _)| good),
+                Some(id) => good_before(view, &id, now_ms)?.map(|(good, _)| good),
                 None => None,
             };
-            back = Some(base.clone().map(Box::new));
+            back = Some(base.clone().map(|base| Box::new(base.into_head())));
         }
     }
     // Whatever the source has to say: the own state does not count any more.
@@ -814,17 +952,20 @@ struct Reached {
 fn reach<S: Source>(
     chains: &mut Chains<S>,
     tip: &Sha256Hash,
-    known: Option<&Head>,
+    known: Option<&Stood>,
     now_ms: u64,
     void: impl Fn(&Sha256Hash, &Link) -> Result<bool, Refused>,
-    content: Option<Option<&Head>>,
+    content: Option<Option<&Stood>>,
 ) -> Result<Reached, Refused> {
     let mut reached = Reached { at: *tip, void: false, passed: None, faulty: Vec::new() };
+    chains.forget();
     let Err(missing) = chains.load(tip, known) else { return Ok(reached) };
-    let mut shown = Chains::new(chains.source, chains.keys);
+    let mut shown = Chains::new(chains.view);
     if shown.read(tip, None, true).is_err() {
         return Err(missing);
     }
+    // The own state, as long as it lies before the one looked at.
+    let mut base = content.flatten().filter(|base| shown.line(tip).any(|(id, _)| id == base.id));
     for (id, link) in shown.line(tip) {
         reached.at = id;
         reached.void = void(&id, link)?;
@@ -833,9 +974,8 @@ fn reach<S: Source>(
         }
         let fault = match (shown.counts.get(&id), content) {
             (Some(Err(why)), _) => Some(why.clone()),
-            (_, Some(base)) if chains.load(&id, known).is_err() => {
-                let before = base.filter(|base| shown.line(&id).any(|(id, _)| id == base.id));
-                let checked = shown.head(&id).and_then(|this| shown.check(&this, before));
+            (_, Some(_)) if !chains.loads(&id, known) => {
+                let checked = shown.head(&id).and_then(|this| shown.check(&this, base));
                 let ahead = link.signed.event().time.wall_ms > now_ms.saturating_add(AHEAD_MS);
                 checked.err().filter(|why| why.breaks_a_rule() && !ahead)
             }
@@ -847,6 +987,7 @@ fn reach<S: Source>(
         };
         reached.passed.get_or_insert(why);
         reached.faulty.push(link.state.clone());
+        base = base.filter(|base| base.id != id);
     }
     if shown.links.get(&reached.at).is_none_or(|first| first.state.previous != chains.keys.list()) {
         return Err(missing);
@@ -870,7 +1011,7 @@ fn named_by<S: Source>(
         if end == chains.keys.list() || !seen.insert(end) {
             continue;
         }
-        match link(chains.source, chains.keys, &end) {
+        match chains.view.link(&end) {
             Err(Refused::ForeignKey(_)) => continue,
             Err(why) => return Err(why),
             Ok(link) if void(&end, &link)? => continue,
@@ -889,21 +1030,21 @@ fn named_by<S: Source>(
 fn follow_from<S: Source>(
     chains: &mut Chains<S>,
     whole: bool,
-    base: Option<Head>,
+    base: Option<Stood>,
     others: &[Sha256Hash],
     tip: &Sha256Hash,
     now_ms: u64,
 ) -> Result<Outcome, Refused> {
-    let (source, keys) = (chains.source, chains.keys);
+    let (view, keys) = (chains.view, chains.keys);
     if base.as_ref().is_some_and(|base| base.id == *tip) {
         return Ok(Outcome::Same);
     }
     let old = |place: usize| place + 1 < keys.epochs().len();
-    let first = link(source, keys, tip)?;
+    let first = view.link(tip)?;
     let void = |id: &Sha256Hash, link: &Link| -> Result<bool, Refused> {
         let beaten = matches!(link.fault, Some(Refused::VoidKey(_)));
         // What lies before it makes no difference, and may be missing.
-        let left = |last: &Sha256Hash| by_previous(source, keys, last).map(|line| !line.contains(id));
+        let left = |last: &Sha256Hash| view.by_previous(last).map(|line| !line.all.contains(id));
         let last = keys.epochs().get(link.place + 1).and_then(|next| next.last.as_ref());
         Ok(beaten || last.map_or(Ok(false), left)?)
     };
@@ -954,7 +1095,7 @@ fn follow_from<S: Source>(
     let mut passed = reached.passed.clone().or_else(|| chains.counts[tip].clone().err());
     let mut top = chains.line(tip).find(|(id, _)| chains.counts[id].is_ok()).map(|(id, _)| id);
     if let Some(id) = top.filter(|id| old(chains.links[id].place)) {
-        top = standing(source, keys, &id)?;
+        top = view.standing(&id)?;
     }
     let behind = |passed: Option<Refused>| passed.map_or_else(|| Ok(Outcome::Behind), Err);
     let Some(top) = top else { return behind(passed) };
@@ -976,7 +1117,7 @@ fn follow_from<S: Source>(
             return Ok(Outcome::Contradiction { other: top, shared });
         }
         before = match shared {
-            Some(id) => good_before(source, keys, &id, now_ms)?.map(|(good, _)| good),
+            Some(id) => good_before(view, &id, now_ms)?.map(|(good, _)| good),
             None => None,
         };
     }
@@ -1031,7 +1172,7 @@ fn follow_from<S: Source>(
         }
         // A later state repairs the date of those before it. But nobody goes back for it: else a thief could put states for
         // months to come on one stick, and a reader would take one after the other (protocol, 4.5, rule 2).
-        let Link { signed, state, .. } = &chains.links[id];
+        let Form { signed, state, .. } = chains.links[id].form.as_ref();
         if signed.event().time.wall_ms > now_ms.saturating_add(AHEAD_MS) {
             return Err(Refused::Future(state.number));
         }
@@ -1050,8 +1191,8 @@ fn follow_from<S: Source>(
             for branch in parted.iter().chain(settled) {
                 match chains.entries(branch) {
                     Ok(entries) => {
-                        if let Some(gone) = entries.without(&new.entries).next() {
-                            return Err(Refused::Content(new.state.number, ContentError::Disappeared(gone)));
+                        if let Some(gone) = entries.gone_from(&new.entries) {
+                            return Err(Refused::Content(new.state().number, ContentError::Disappeared(gone)));
                         }
                     }
                     Err(_) if unchecked.contains(branch) => {}
@@ -1064,7 +1205,7 @@ fn follow_from<S: Source>(
         match checked {
             Ok(Ok((new, unchecked))) => {
                 let apart = apart.map(|(end, _)| end);
-                return Ok(Outcome::Taken { head: Box::new(new), passed, unchecked, apart });
+                return Ok(Outcome::Taken { head: Box::new(new.into_head()), passed, unchecked, apart });
             }
             Ok(Err(found)) => {
                 apart.get_or_insert(found);
@@ -1091,7 +1232,8 @@ fn joined(state: &State, left: &mut usize) -> impl Iterator<Item = Sha256Hash> +
 /// one before it that counts, and one with any fault for the branches it was to join as well. So does one of which that
 /// cannot be told, because something it leads to is missing.
 pub fn told_by(source: &impl Source, keys: &Keys, mine: &Head, states: &BTreeSet<Sha256Hash>) -> BTreeSet<Sha256Hash> {
-    let mut chains = Chains::new(source, keys);
+    let view = View::new(source, keys);
+    let (mut chains, mine) = (Chains::new(&view), &Stood::of(mine));
     // If something of it is missing, the faults of the chain can still be told.
     let _ = chains.load(&mine.id, None);
     let (mut open, mut left) = (Vec::from_iter(states.iter().copied()), ENDS_MOST);
@@ -1100,14 +1242,14 @@ pub fn told_by(source: &impl Source, keys: &Keys, mine: &Head, states: &BTreeSet
         if !seen.insert(tip) {
             continue;
         }
-        if chains.load(&tip, None).is_ok() {
+        if chains.loads(&tip, None) {
             ends.extend(chains.told_by(&tip, Some(mine), &mut left));
             continue;
         }
         // Up to where can it be told?
         let (mut line, mut at, mut whole) = (Vec::new(), tip, true);
         while at != keys.list() && at != mine.id && !chains.links.contains_key(&at) {
-            match link(source, keys, &at) {
+            match view.link(&at) {
                 Ok(link) if line.is_empty() && link.place + 1 < keys.epochs().len() => break,
                 Ok(Link { fault: Some(Refused::VoidKey(_)), .. }) if line.is_empty() => break,
                 Ok(link) => {
@@ -1122,7 +1264,7 @@ pub fn told_by(source: &impl Source, keys: &Keys, mine: &Head, states: &BTreeSet
         }
         let mut good = (whole && at != keys.list()).then_some(at);
         while let Some((id, state)) = line.pop() {
-            whole = whole && (state.resumes.is_none() || chains.load(&id, None).is_ok());
+            whole = whole && (state.resumes.is_none() || chains.loads(&id, None));
             if whole {
                 good = Some(id);
             } else {
@@ -1136,7 +1278,8 @@ pub fn told_by(source: &impl Source, keys: &Keys, mine: &Head, states: &BTreeSet
 
 /// Those of `all` that lead to one of `ends` or settle it: [`follow`] has to know them, too, though they contradict nothing.
 pub fn answering(source: &impl Source, keys: &Keys, ends: &[Sha256Hash], all: &[Sha256Hash]) -> Vec<Sha256Hash> {
-    let mut chains = Chains::new(source, keys);
+    let view = View::new(source, keys);
+    let mut chains = Chains::new(&view);
     let mut there = |ids: &[Sha256Hash]| -> Vec<Sha256Hash> {
         ids.iter().filter(|id| chains.load(id, None).is_ok()).copied().collect()
     };
@@ -1147,7 +1290,8 @@ pub fn answering(source: &impl Source, keys: &Keys, ends: &[Sha256Hash], all: &[
 
 /// The ends of the branches these states stand in, with their numbers: those that none of the others leads to.
 pub fn ends(source: &impl Source, keys: &Keys, states: &[Sha256Hash]) -> Result<Vec<(Sha256Hash, u64)>, Refused> {
-    let mut chains = Chains::new(source, keys);
+    let view = View::new(source, keys);
+    let mut chains = Chains::new(&view);
     for id in states {
         chains.load(id, None)?;
         chains.counts[id].clone()?;

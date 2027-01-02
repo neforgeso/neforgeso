@@ -7,6 +7,7 @@ pub mod catalogue;
 pub mod follow;
 pub mod keys;
 pub mod list;
+mod listed;
 pub mod work;
 
 use kernoid_core::Sha256Hash;
