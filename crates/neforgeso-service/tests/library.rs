@@ -164,7 +164,7 @@ fn a_restored_backup_makes_a_contradiction() {
     assert!(!school.list().unwrap().0[0].stands_still());
     // Whoever had the other branch comes back, too.
     let report = only(keeper.copy(&two).unwrap());
-    assert_eq!((report.became, report.taken_back), (Became::Newer(Some(1)), true));
+    assert_eq!((report.became, report.taken_back), (Became::Newer(Some(3)), true));
 }
 
 /// A backup was restored, and both it and the library signed something. The keeper joins both; readers of either follow.

@@ -210,7 +210,8 @@ impl State {
             parts: 0,
             index: *id,
             shelves: BTreeMap::new(),
-            resumes: serde_json::from_value(resumes).ok(),
+            // Whatever else stands there: an id names a branch.
+            resumes: resumes.as_array().map(|ids| ids.iter().filter_map(|id| id.as_str()?.parse().ok()).collect()),
         };
         Some((signed, state))
     }

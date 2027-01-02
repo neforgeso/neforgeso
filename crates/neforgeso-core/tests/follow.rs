@@ -17,7 +17,7 @@ use kernoid_crypt::{
 use neforgeso_core::{
     Source,
     catalogue::{Catalogue, Class, ContentError, Entry, Right},
-    follow::{Followed, Head, Outcome, Refused, follow, own},
+    follow::{Followed, Head, Outcome, Refused, follow, own, told_by},
     keys::Keys,
     list::{ListError, Published, State, change_key, found, publish},
 };
@@ -994,6 +994,24 @@ fn said(result: &Result<Followed, Refused>) -> &'static str {
     }
 }
 
+/// A state that goes on from `head`, with its event changed before it is signed.
+fn raw(all: &mut Memory, head: &Head, change: &dyn Fn(&mut Value)) -> Sha256Hash {
+    let mut state = serde_json::to_value(&head.state).unwrap();
+    (state["previous"], state["number"]) = (json!(head.id), json!(head.state.number + 1));
+    let signer = keys(1);
+    let time = Clock::new(device_of(signer.verifying())).now(NOW);
+    let signed = Signed::sign(Event::new(time, 1, None, &state).unwrap(), &signer).unwrap();
+    let mut event = serde_json::from_slice::<Value>(&signed.to_canonical()).unwrap()["event"].take();
+    change(&mut event);
+    let event = kernoid_core::to_canonical_vec(&event).unwrap();
+    let id = Sha256Hash::of(&event);
+    let sig = Bytes(signer.sign(&[b"kernoid signed event v1\0", &event[..]].concat()));
+    let event: Value = serde_json::from_slice(&event).unwrap();
+    let signed = json!({"type": "signed", "key": signer.verifying().id(), "sig": sig, "event": event});
+    all.0.insert(id, kernoid_core::to_canonical_vec(&signed).unwrap());
+    id
+}
+
 /// The cases in `vectors.json`, for programs written by others from the protocol alone, too.
 #[test]
 fn vectors() {
@@ -1017,6 +1035,11 @@ fn vectors() {
         let finals = case["finals"].as_array().into_iter().flatten().filter_map(id).collect();
         let keys = Keys::read(&all, &list, &changes, &finals).unwrap().2;
         let others: Vec<_> = case["others"].as_array().into_iter().flatten().filter_map(id).collect();
+        // As the library does: what a source names tells of ends.
+        let others = match &mine {
+            Some(mine) => told_by(&all, &keys, mine, &others.into_iter().collect()).into_iter().collect(),
+            None => others,
+        };
         let result = follow(&all, &keys, mine.as_ref(), &others, &id(&case["tip"]).unwrap(), now);
         assert_eq!(said(&result), case["expect"], "{}: {result:?}", case["name"]);
         if let (Some(takes), Ok(Followed { outcome: Outcome::Taken { head, .. }, .. })) = (id(&case["takes"]), &result)
@@ -1204,33 +1227,18 @@ fn write_vectors() {
     case("three parts are a fault of the chain, and no contradiction", Some(&three), parts, start, "refused");
     let foreign = w.forge(9, &two, &two.entries, |_| ());
     case("nobody goes back from a state with a foreign key", Some(&one), foreign, start, "refused");
-    let mut raw = |change: &dyn Fn(&mut Value)| {
-        let mut state = serde_json::to_value(&two.state).unwrap();
-        (state["previous"], state["number"]) = (json!(two.id), json!(3));
-        let signer = keys(1);
-        let time = Clock::new(device_of(signer.verifying())).now(NOW);
-        let signed = Signed::sign(Event::new(time, 1, None, &state).unwrap(), &signer).unwrap();
-        let mut event = serde_json::from_slice::<Value>(&signed.to_canonical()).unwrap()["event"].take();
-        change(&mut event);
-        let event = kernoid_core::to_canonical_vec(&event).unwrap();
-        let id = Sha256Hash::of(&event);
-        let sig = Bytes(signer.sign(&[b"kernoid signed event v1\0", &event[..]].concat()));
-        let event: Value = serde_json::from_slice(&event).unwrap();
-        let signed = json!({"type": "signed", "key": signer.verifying().id(), "sig": sig, "event": event});
-        w.all.0.insert(id, kernoid_core::to_canonical_vec(&signed).unwrap());
-        id
-    };
-    let version = raw(&|event| event["v"] = json!("0"));
+    let mut after_two = |change: &dyn Fn(&mut Value)| raw(&mut w.all, &two, change);
+    let version = after_two(&|event| event["v"] = json!("0"));
     case("nobody goes back from a state whose version is a text", Some(&one), version, start, "refused");
-    let position = raw(&|event| event["seq"] = json!(0));
+    let position = after_two(&|event| event["seq"] = json!(0));
     case("nobody goes back from what is no event", Some(&one), position, start, "refused");
-    let below = raw(&|event| event["number"] = json!(-2));
+    let below = after_two(&|event| event["number"] = json!(-2));
     case("nobody goes back from a state with a number below 0", Some(&one), below, start, "refused");
-    let text = raw(&|event| event["number"] = json!("3"));
+    let text = after_two(&|event| event["number"] = json!("3"));
     case("a number that is a text is a fault, and the state before it is taken", Some(&one), text, start, "taken");
-    let device = raw(&|event| event["time"]["device"] = json!(Sha256Hash::of(b"another")));
+    let device = after_two(&|event| event["time"]["device"] = json!(Sha256Hash::of(b"another")));
     case("nobody goes back from an event without a right time", Some(&one), device, start, "refused");
-    let bare = raw(&|event| drop(event.as_object_mut().unwrap().remove("v")));
+    let bare = after_two(&|event| drop(event.as_object_mut().unwrap().remove("v")));
     case("a state without `v` is a fault, and the state before it is taken", Some(&one), bare, start, "taken");
     let mut odd = two.entries.clone();
     odd.entries.get_mut(&entry("a").work).unwrap().more.insert("other".into(), json!(-1));
@@ -1363,6 +1371,100 @@ fn write_vectors() {
         to_two,
     );
 
+    // One end settles another that it does not name. Whoever names the faulty state, the reader takes that end (4.3).
+    let side = w.publish(1, Some(&two), &["a", "b", "c", "w"]);
+    let settles = w.join(p, &[&side], &["a", "b", "c", "p", "q", "w"]);
+    let over = vec![settles.id, q.id];
+    let over = w.forge(1, &settles, &settles.entries, |s| (s.number, s.resumes) = (9, Some(over)));
+    let to_it = (Some(settles.id), None);
+    known("one end a bad resolution names settles the other", Some(&two), over, &[], start, "taken", to_it);
+    known("the same, and another source names it", Some(&two), settles.id, &[over], start, "taken", to_it);
+
+    // A resolution names an end that nobody has: the others are ends all the same, whether it is at fault or not (4.4).
+    let gone = w.publish(1, Some(&two), &["a", "b", "c", "nobody has this state"]);
+    let half = w.join(p, &[&gone], &["a", "b", "c", "p", "nobody has this state"]);
+    let more = w.publish(1, Some(&half), &["a", "b", "c", "p", "nobody has this state"]);
+    w.all.0.remove(&gone.id);
+    known("another branch joins an end that is missing", Some(&one), q.id, &[half.id], start, "taken", to_two);
+    known("the same, and it goes on", Some(&one), q.id, &[more.id], start, "taken", to_two);
+    known("the newest state joins an end that is missing", Some(&one), half.id, &[], start, "refused", (None, None));
+
+    // Every id in a `resumes` of a wrong form is an end.
+    let ends = json!([p.id, q.id, 7]);
+    let odd = raw(&mut w.all, p, &|event| event["resumes"] = ends.clone());
+    known("a resolution with a number among its ends", Some(&one), odd, &[], start, "taken", to_two);
+    known("the same, and another source names it", Some(&one), p.id, &[odd], start, "taken", to_two);
+
+    // An end whose parts make no list has no works. One that only lost some has (4.4).
+    let works_of_it = {
+        let mut works = works(&["a", "b", "c", "in no list"]);
+        works.renew(3, Some(&two.entries));
+        works
+    };
+    let no_list = w.forge(1, &two, &works_of_it, |s| s.count = 9);
+    let drops = w.forge(1, p, &p.entries, |s| s.resumes = Some(vec![p.id, no_list]));
+    known("a resolution lacks a work of an end that is no list", Some(p), drops, &[], start, "taken", (None, None));
+    let mut fewer = works_of_it.clone();
+    fewer.entries.remove(&entry("a").work);
+    let fewer = w.forge(1, &two, &fewer, |_| ());
+    let drops = w.forge(1, p, &p.entries, |s| s.resumes = Some(vec![p.id, fewer]));
+    known("a resolution lacks a work of an end that lost another", Some(p), drops, &[], start, "refused", (None, None));
+
+    // If `resumes` goes on from such an end, what is new is told from the last state that is a list.
+    let from_it = State { number: 3, ..two.state.clone() };
+    let from_it = Head { id: no_list, state: from_it, ..two.clone() };
+    let mut both_works = p.entries.clone();
+    both_works.entries.extend(works_of_it.entries.clone());
+    let old = w.forge(1, &from_it, &both_works, |s| s.resumes = Some(vec![no_list, p.id]));
+    known(
+        "a resolution goes on from no list, and a work claims to be old",
+        Some(p),
+        old,
+        &[],
+        start,
+        "contradiction",
+        (None, None),
+    );
+    both_works.renew(4, Some(&two.entries));
+    for entry in both_works.entries.values_mut().filter(|entry| entry.changed == 3) {
+        (entry.changed, entry.rights[0].since) = (4, Some(4));
+    }
+    let new = w.forge(1, &from_it, &both_works, |s| s.resumes = Some(vec![no_list, p.id]));
+    known("the same, and the work is new", Some(p), new, &[], start, "taken", (None, None));
+
+    // One end answers the others: it leads to them, also by `resumes`, and has no fault (4.4).
+    let joins = w.join(&two, &[q], &["a", "b", "c", "q"]);
+    let over = vec![q.id, joins.id];
+    let over = w.forge(1, q, &q.entries, |s| (s.number, s.resumes) = (9, Some(over)));
+    let to_q = (Some(q.id), None);
+    known("a bad resolution names an end and another that joined it", Some(&one), over, &[], start, "taken", to_q);
+    known("the same, and another source names it", Some(&one), q.id, &[over], start, "taken", to_q);
+    let over = vec![two.id, branch.id, here.id];
+    let over = w.forge(1, &two, &works(&["a"]), |s| (s.number, s.resumes) = (here.state.number + 1, Some(over)));
+    known("one end leads to where it stands and joins the third", Some(&one), over, &[], start, "taken", to_two);
+    known("the same, and another source names it", Some(&one), two.id, &[over], start, "taken", to_two);
+    let bad = w.forge(1, &one, &works(&["b"]), |s| (s.number, s.resumes) = (3, Some(vec![one.id, two.id])));
+    known("a resolution at fault settles nothing", Some(&one), two.id, &[bad], start, "contradiction", (None, None));
+    // It answers an end only if it has every work of it: one dropped on the way would be lost without notice.
+    let x = w.publish(1, Some(&one), &["a", "b", "x"]);
+    let dropped = w.forge(1, &x, &one.entries, |_| ());
+    let dropped = neforgeso_core::follow::head(&w.all, &begin, &dropped).unwrap();
+    let over = w.join(&dropped, &[&two], &["a", "b", "c"]);
+    let name = "an end answers the others, but lacks a work of one";
+    known(name, Some(&one), dropped.id, &[x.id, two.id, over.id], start, "taken", (Some(x.id), None));
+    // Nobody can tell whether it is at fault: its entries are missing.
+    let unknown = w.join(p, &[q], &["a", "b", "c", "p", "q", "nobody has these entries"]);
+    w.all.0.remove(&unknown.state.index);
+    known(
+        "another branch ends with a resolution without entries",
+        Some(&one),
+        q.id,
+        &[unknown.id],
+        start,
+        "taken",
+        to_two,
+    );
+
     // An end that was joined while nobody had its entries, and then they turn up (4.4).
     let gone = w.publish(1, Some(&two), &["a", "b", "c", "t"]);
     let names = ["a", "b", "c", "d"];
@@ -1416,8 +1518,8 @@ fn write_vectors() {
         thief.id,
         &[],
         (&emergency, &planned),
-        "taken",
-        (Some(three.id), Some(two.id)),
+        "behind",
+        (None, Some(three.id)),
     );
     let foreign = w.forge(9, &thief, &thief.entries, |_| ());
     known(
@@ -1427,7 +1529,7 @@ fn write_vectors() {
         &[],
         (&emergency, &planned),
         "refused",
-        (None, Some(two.id)),
+        (None, Some(three.id)),
     );
     let on = w.forge(3, &thief, &thief.entries, |s| s.keys = Some(planned[1]));
     known("the new key goes on from a state of the beaten emergency", Some(&one), on, &[], beaten, "taken", to_three);
@@ -1574,6 +1676,8 @@ fn write_vectors() {
         "refused",
         (None, None),
     );
+    let good = (Some(three.id), None);
+    known("the same, and a reader comes new, who would take it", None, later.id, &[], (none, &both), "taken", good);
     let gone = [planned[1], missing];
     known(
         "one of two changes names a last state that cannot be had",
@@ -1586,9 +1690,64 @@ fn write_vectors() {
     );
     w.all.0.remove(&lost.id);
 
+    // The last state a change names is at fault. The change counts all the same, and the reader goes to a good one (4.3 to 4.5).
+    let of = |id: Sha256Hash| Head { id, ..two.clone() };
+    let formless = raw(&mut w.all, &two, &|event| event["resumes"] = json!(7));
+    let change = w.change_after(&begin, 2, Some(1), 27, 28, Some(&of(formless)));
+    let changes: (&[Sha256Hash], &[Sha256Hash]) = (none, &[change]);
+    known("the last state a change names has a wrong form", None, formless, &[], changes, "taken", to_two);
+    known(
+        "the same, and the reader has one that became void",
+        Some(&three),
+        formless,
+        &[],
+        changes,
+        "refused",
+        to(&two),
+    );
+    let mut short = three.entries.clone();
+    short.entries.remove(&entry("a").work);
+    for (nth, name, count, entries) in
+        [(0, "has a wrong count", 9, &three.entries), (1, "lost a work", short.entries.len() as u64, &short)]
+    {
+        let last = w.forge(1, &two, entries, |s| s.count = count);
+        let change = w.change_after(&begin, 2, Some(1), 29 + 2 * nth, 30 + 2 * nth, Some(&of(last)));
+        let after = w.forge(1, &Head { id: last, ..three.clone() }, &three.entries, |_| ());
+        let after = neforgeso_core::follow::head(&w.all, &begin, &after).unwrap();
+        let name = format!("the last state a change names {name}, and the reader has one after it");
+        known(&name, Some(&after), last, &[], (none, &[change]), "refused", to(&two));
+    }
+    // The last state joined an end that is missing. To go back to it, only what `previous` leads to is needed.
+    let side = w.publish(1, Some(&two), &["a", "b", "c", "on a branch nobody has"]);
+    let last = w.join(&three, &[&side], &["a", "b", "c", "d", "on a branch nobody has"]);
+    let after = w.publish(1, Some(&last), &["a", "b", "c", "d", "on a branch nobody has"]);
+    let change = w.change_after(&begin, 2, Some(1), 37, 38, Some(&last));
+    w.all.0.remove(&side.id);
+    let name = "the last state a change names joined an end that is missing";
+    known(name, Some(&after), last.id, &[], (none, &[change]), "same", to(&last));
+    // No entry names a state after its own, also if the state before had the same.
+    let mut ahead = w.publish(1, Some(&two), &["a", "b", "c", "ahead"]).entries;
+    for entry in ahead.entries.values_mut().filter(|entry| entry.changed == 3) {
+        (entry.changed, entry.rights[0].since) = (9, Some(9));
+    }
+    let first = w.forge(1, &two, &ahead, |_| ());
+    let first = neforgeso_core::follow::head(&w.all, &begin, &first).unwrap();
+    let second = w.forge(1, &first, &ahead, |_| ());
+    let second = neforgeso_core::follow::head(&w.all, &begin, &second).unwrap();
+    let change = w.change_after(&begin, 2, Some(1), 39, 40, Some(&second));
+    let name = "the last state a change names and the one before it have an entry of a later state";
+    known(name, Some(&three), second.id, &[], (none, &[change]), "refused", to(&two));
+    // What both changes let count ends with a bad resolution. Its other ends are void, so nothing holds the reader back.
+    let ends = vec![fork[0].id, fork[1].id];
+    let bad = w.forge(1, &fork[0], &fork[0].entries, |s| (s.number, s.resumes) = (9, Some(ends)));
+    let both = [33, 35].map(|seed| w.change_after(&begin, 2, Some(1), seed, seed + 1, Some(&of(bad))));
+    let to_end = (Some(fork[0].id), None);
+    known("both changes name a bad resolution as the last state", Some(&two), bad, &[], (none, &both), "taken", to_end);
+
     for case in &mut cases {
         match case["name"].as_str().unwrap() {
-            "an emergency takes a reader back" | "a planned change beats an emergency" => case["back"] = json!(two.id),
+            "an emergency takes a reader back" => case["back"] = json!(two.id),
+            "a planned change beats an emergency" => case["back"] = json!(three.id),
             "a planned change that is final stays, whatever else turns up" => case["finals"] = json!([planned[1]]),
             "the newest state breaks the chain, and the one before it is taken"
             | "the newest state has lost an entry, and the one before it is taken" => case["takes"] = json!(two.id),

@@ -221,20 +221,24 @@ impl Catalogue {
             return Err(ContentError::Disappeared(gone));
         }
         let fresh = |named: u64| named > taken && named <= number;
+        // Also if the one before had the same: that one may have been refused.
+        let kept = |was: u64, named: u64| was == named && named <= number;
         for (work, entry) in &self.entries {
             let was = old.and_then(|old| old.entries.get(work));
             let fine = match was {
                 // What was there may only move forward: a lower number would claim that pledges have long covered it.
-                Some(was) if was.class == entry.class => entry.changed == was.changed || fresh(entry.changed),
+                Some(was) if was.class == entry.class => kept(was.changed, entry.changed) || fresh(entry.changed),
                 _ => fresh(entry.changed),
             };
             if !fine {
                 return Err(ContentError::Backdated(*work));
             }
             for right in entry.rights.iter().filter(|right| right.cleared()) {
-                let was = was.and_then(|was| was.rights.iter().find(|r| r.place == right.place && r.cleared()));
+                let was = was
+                    .and_then(|was| was.rights.iter().find(|r| r.place == right.place && r.cleared()))
+                    .map(|was| was.since);
                 let fine = match (was, right.since) {
-                    (Some(was), since) if was.since == since => true,
+                    (Some(Some(was)), Some(since)) if kept(was, since) => true,
                     (_, Some(since)) => fresh(since),
                     (_, None) => false,
                 };

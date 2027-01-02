@@ -4,7 +4,10 @@
 //! The whole chain of states down to the last one taken, or to the first one, is read and checked. The short way over
 //! `earlier` is checked as well, but not used yet: it is worth it only over a network.
 
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+};
 
 use kernoid_core::{Sha256Hash, log::DeviceId};
 use kernoid_crypt::signed::Signed;
@@ -123,22 +126,27 @@ struct Link {
     fault: Option<Refused>,
 }
 
-/// Reads a state and checks what can be told from it alone and the list's keys.
-fn link(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Link, Refused> {
+/// Reads a state and says whether its form is wrong. Then only what leads on from it can be used.
+fn form(source: &impl Source, id: &Sha256Hash) -> Result<(Signed, State, Option<Refused>), Refused> {
     let json = source.signed(id).map_err(|e| ListError::Unreadable("state", e))?.ok_or(ListError::Missing("state"))?;
-    let (signed, state, fault) = match read::<State>(&json, id) {
+    match read::<State>(&json, id) {
         Ok((signed, state)) => {
             let parts = state.parts.is_power_of_two() && state.parts <= PARTS_MOST;
             let why = || Refused::Form(ListError::Unreadable("state", format!("{} parts", state.parts)));
             let fault = (!parts).then(why);
-            (signed, state, fault)
+            Ok((signed, state, fault))
         }
         Err(why @ ListError::Unreadable(..)) => {
             let (signed, state) = State::without_form(&json, id).ok_or(why.clone())?;
-            (signed, state, Some(Refused::Form(why)))
+            Ok((signed, state, Some(Refused::Form(why))))
         }
-        Err(why) => return Err(why.into()),
-    };
+        Err(why) => Err(why.into()),
+    }
+}
+
+/// Reads a state and checks what can be told from it alone and the list's keys.
+fn link(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Link, Refused> {
+    let (signed, state, fault) = form(source, id)?;
     if state.list != keys.list() {
         return Err(ListError::Other("state").into());
     }
@@ -156,6 +164,16 @@ fn link(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Link, Refu
     Ok(Link { signed, state, place, fault })
 }
 
+/// An end of a branch that leads to others or settles them.
+struct Answer {
+    end: Sha256Hash,
+    /// What it leads to by `previous`.
+    line: BTreeSet<Sha256Hash>,
+    others: BTreeSet<Sha256Hash>,
+    /// Whether these are all there are.
+    whole: bool,
+}
+
 /// The states that lead to those asked for, and which of them count.
 struct Chains<'a, S> {
     source: &'a S,
@@ -164,11 +182,13 @@ struct Chains<'a, S> {
     /// Of each state that counts, the newest one up to it whose number is divisible by 100. Of the others, the lowest
     /// fault in the chain.
     counts: BTreeMap<Sha256Hash, Result<Option<Sha256Hash>, Refused>>,
+    /// Whether changes of key make all other branches void, so that none a faulty state names matters.
+    alone: bool,
 }
 
 impl<'a, S: Source> Chains<'a, S> {
     fn new(source: &'a S, keys: &'a Keys) -> Self {
-        Chains { source, keys, links: BTreeMap::new(), counts: BTreeMap::new() }
+        Chains { source, keys, links: BTreeMap::new(), counts: BTreeMap::new(), alone: false }
     }
 
     /// Reads `tip` and all states it leads to, by `previous` and by `resumes` – or only down to `known`, which was taken
@@ -287,7 +307,8 @@ impl<'a, S: Source> Chains<'a, S> {
     /// The ends of the branches that `tip` tells a reader at `mine` of: itself if it counts. One with a fault of the chain
     /// stands for the newest one before it that counts. And whatever the fault is: what the faulty states after the last
     /// good one were to join are branches, too.
-    fn told_by(&self, tip: &Sha256Hash, mine: Option<&Head>) -> BTreeSet<Sha256Hash> {
+    /// `left`: how many ends out of `resumes` are still followed.
+    fn told_by(&self, tip: &Sha256Hash, mine: Option<&Head>, left: &mut usize) -> BTreeSet<Sha256Hash> {
         let own: BTreeSet<Sha256Hash> = mine.iter().flat_map(|mine| self.line(&mine.id)).map(|(id, _)| id).collect();
         let (mut open, mut seen, mut ends) = (vec![*tip], BTreeSet::new(), BTreeSet::new());
         while let Some(id) = open.pop() {
@@ -301,7 +322,7 @@ impl<'a, S: Source> Chains<'a, S> {
             for (id, link) in new.iter().take(joins.map_or(0, |last| last + 1)) {
                 let faulty = match self.counts.get(id) {
                     Some(Err(_)) => true,
-                    Some(Ok(_)) => self.content_at_fault(id, mine),
+                    Some(Ok(_)) => self.content_fails(id, mine).is_some(),
                     None => false,
                 };
                 if !faulty {
@@ -312,18 +333,54 @@ impl<'a, S: Source> Chains<'a, S> {
                 let void = matches!(link.fault, Some(Refused::VoidKey(_)))
                     || old && standing(self.source, self.keys, id) != Ok(Some(*id));
                 if !void {
-                    open.extend(link.state.resumes.iter().flatten());
+                    open.extend(joined(&link.state, left));
                 }
             }
         }
         ends
     }
 
-    /// Whether the content of a state that counts breaks a rule for a reader at `mine`.
-    fn content_at_fault(&self, id: &Sha256Hash, mine: Option<&Head>) -> bool {
+    /// Why a reader at `mine` cannot take the content of a state that counts: because of a fault, or because it is missing.
+    fn content_fails(&self, id: &Sha256Hash, mine: Option<&Head>) -> Option<Refused> {
         let before = mine.and_then(|mine| self.shared(&mine.id, id)).map(|id| self.head(&id)).transpose();
         let checked = before.and_then(|before| self.check(&self.head(id)?, before.as_ref()));
-        checked.is_err_and(|why| why.breaks_a_rule())
+        checked.err()
+    }
+
+    /// Which of these ends answers which (protocol, 4.4).
+    fn answers(&self, ends: impl Iterator<Item = Sha256Hash>, mine: Option<&Head>) -> Vec<Answer> {
+        let all: BTreeSet<Sha256Hash> = ends.collect();
+        let of = |end: &Sha256Hash| {
+            let mut others: BTreeSet<_> = all.iter().filter(|other| self.settles(end, other)).copied().collect();
+            // Entries are read only if something depends on it.
+            if others.len() < 2 && all.len() > 1 || self.content_fails(end, mine).is_some() {
+                return None;
+            }
+            others.retain(|other| self.keeps(end, other));
+            Some(Answer {
+                end: *end,
+                line: self.line(end).map(|(id, _)| id).collect(),
+                whole: others.len() == all.len(),
+                others,
+            })
+        };
+        all.iter().filter_map(of).collect()
+    }
+
+    /// Whether the state `id` has every work of the end `other`, as far as that one's entries can be had.
+    fn keeps(&self, id: &Sha256Hash, other: &Sha256Hash) -> bool {
+        match (self.entries(id), self.entries(other)) {
+            (Ok(new), Ok(old)) => old.without(&new).next().is_none(),
+            _ => true,
+        }
+    }
+
+    /// Whether the end `other` does not hold `id` back, because another end answers it.
+    fn answered(&self, answers: &[Answer], id: &Sha256Hash, other: &Sha256Hash) -> bool {
+        answers.iter().any(|answer| {
+            answer.others.contains(other)
+                && (answer.end != *other && answer.line.contains(id) || answer.whole && self.settles(&answer.end, id))
+        })
     }
 
     /// Whether `tip` leads to `to`, also through a branch whose contradiction it has resolved.
@@ -396,9 +453,22 @@ impl<'a, S: Source> Chains<'a, S> {
         let mut unchecked = Vec::new();
         for (_, link) in self.line(&new.id).take_while(|(id, _)| before.is_none_or(|before| before.id != *id)) {
             for end in link.state.resumes.iter().flatten() {
-                let Ok(entries) = self.entries(end) else {
-                    unchecked.push(*end);
-                    continue;
+                let entries = match self.entries(end) {
+                    Ok(entries) => entries,
+                    // No list at all: nobody ever took it, so it has nothing to lose.
+                    Err(why) if why.breaks_a_rule() => {
+                        if *end == link.state.previous
+                            && let Ok(Some(before)) = readable_before(self, end)
+                        {
+                            let before = (link.state.number - 1, &before.entries);
+                            new.entries.check_after(new.state.number, Some(before)).map_err(content)?;
+                        }
+                        continue;
+                    }
+                    Err(_) => {
+                        unchecked.push(*end);
+                        continue;
+                    }
                 };
                 if *end == link.state.previous {
                     // What came from another branch is new in the state that brought it in.
@@ -414,15 +484,23 @@ impl<'a, S: Source> Chains<'a, S> {
     }
 }
 
+/// The states that `tip` leads to by `previous`, itself first.
+fn by_previous(source: &impl Source, keys: &Keys, tip: &Sha256Hash) -> Result<Vec<Sha256Hash>, Refused> {
+    let (mut line, mut next) = (Vec::new(), *tip);
+    while next != keys.list() {
+        line.push(next);
+        next = link(source, keys, &next)?.state.previous;
+    }
+    Ok(line)
+}
+
 /// Where a reader stands that took the state `id`: there, or, if changes of key made it void, at the last state before it
 /// that counts; `None` for the start.
 fn standing(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Option<Sha256Hash>, Refused> {
     let mut counting: BTreeMap<usize, BTreeSet<Sha256Hash>> = BTreeMap::new();
     let mut id = *id;
     while id != keys.list() {
-        let json =
-            source.signed(&id).map_err(|e| ListError::Unreadable("state", e))?.ok_or(ListError::Missing("state"))?;
-        let (signed, state) = read::<State>(&json, &id)?;
+        let (signed, state, _) = form(source, &id)?;
         // A key that is not there any more was one of an emergency, beaten by a planned change.
         if let Some(place) = keys.place(signed.key()) {
             // Damage, not a void state: going back for it would let an old copy pass as the newest.
@@ -430,10 +508,8 @@ fn standing(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Option
             let Some(next) = keys.epochs().get(place + 1) else { return Ok(Some(id)) };
             let last = next.last.expect("only the first key has none before it");
             if let Entry::Vacant(open) = counting.entry(place) {
-                let mut chains = Chains::new(source, keys);
                 // Whether one of them has a fault of its own is another question: the change counts all the same.
-                chains.load(&last, None)?;
-                open.insert(chains.line(&last).map(|(id, _)| id).collect());
+                open.insert(by_previous(source, keys, &last)?.into_iter().collect());
             }
             if counting[&place].contains(&id) {
                 return Ok(Some(id));
@@ -510,16 +586,24 @@ pub fn follow_each(
     let mut chains = Chains::new(source, keys);
     let mut all: Vec<_> = tips.iter().map(|tip| follow_in(&mut chains, true, Some(mine), &[], tip, now_ms)).collect();
     // Those the reader could take one by one contradict each other if they part later.
-    let on: Vec<(usize, Sha256Hash)> = (all.iter().enumerate())
+    let on: Vec<(usize, Sha256Hash, bool)> = (all.iter().enumerate())
         .filter(|(_, found)| match found {
             Ok(followed) => matches!(followed.outcome, Outcome::Taken { .. }),
             Err(why) => why.breaks_a_rule(),
         })
-        .filter_map(|(at, _)| Some((at, chains.newest_good(&tips[at])?)))
+        .filter_map(|(at, found)| {
+            let end = chains.newest_good(&tips[at])?;
+            let good = matches!(found, Ok(Followed { outcome: Outcome::Taken { head, .. }, .. }) if head.id == end);
+            Some((at, end, good))
+        })
         .collect();
-    for (nth, (one, a)) in on.iter().enumerate() {
-        for (other, b) in &on[nth + 1..] {
-            if a == b || chains.settles(a, b) || chains.settles(b, a) {
+    // One with a fault settles nothing but what it goes on from.
+    let settles = |a: &Sha256Hash, good: bool, b: &Sha256Hash| {
+        if good { chains.settles(a, b) } else { chains.line(a).any(|(id, _)| id == *b) }
+    };
+    for (nth, (one, a, a_good)) in on.iter().enumerate() {
+        for (other, b, b_good) in &on[nth + 1..] {
+            if a == b || settles(a, *a_good, b) || settles(b, *b_good, a) {
                 continue;
             }
             let shared = chains.shared(a, b);
@@ -531,6 +615,82 @@ pub fn follow_each(
         }
     }
     all
+}
+
+/// The same for the states that all changes of key in dispute let count: every other branch is void.
+fn follow_alone(
+    source: &impl Source,
+    keys: &Keys,
+    mine: Option<&Head>,
+    tip: &Sha256Hash,
+    now_ms: u64,
+) -> Result<Followed, Refused> {
+    let mut chains = Chains { alone: true, ..Chains::new(source, keys) };
+    follow_in(&mut chains, false, mine, &[], tip, now_ms)
+}
+
+/// Where a reader goes back to whose own state became void: the newest good one from `stands` on. Good is what somebody
+/// takes who comes from the newest one before it that can be read; if that one is missing, nothing speaks against it.
+fn good_before(source: &impl Source, keys: &Keys, stands: &Sha256Hash, now_ms: u64) -> Result<Option<Head>, Refused> {
+    let mut chains = Chains::new(source, keys);
+    let whole = chains.load(stands, None).is_ok();
+    let mut next = *stands;
+    while next != keys.list() {
+        let id = next;
+        next = form(source, &id)?.1.previous;
+        if whole && chains.counts[&id].is_err() {
+            continue;
+        }
+        let this = match head(source, keys, &id) {
+            Ok(this) => this,
+            Err(why) if why.breaks_a_rule() || why.in_the_chain() => continue,
+            Err(why) => return Err(why),
+        };
+        // An end that `resumes` names may be missing. What `previous` leads to is enough to judge a state.
+        let before = if whole { readable_before(&chains, &id) } else { readable_by_previous(source, keys, &next) };
+        match before {
+            Ok(before) => match follow_alone(source, keys, before.as_ref(), &id, now_ms) {
+                Err(why) if why.breaks_a_rule() || why.in_the_chain() => {}
+                // Nobody stands at a state dated ahead.
+                Err(why @ Refused::Future(_)) => return Err(why),
+                Err(_) if !whole && !good_alone(source, keys, &this, before.as_ref()) => {}
+                _ => return Ok(Some(this)),
+            },
+            Err(_) => return Ok(Some(this)),
+        }
+    }
+    Ok(None)
+}
+
+/// Whether nothing speaks against a state, although an end that it leads to is missing.
+fn good_alone(source: &impl Source, keys: &Keys, this: &Head, before: Option<&Head>) -> bool {
+    let keeps = |end: &Sha256Hash| match head(source, keys, end) {
+        Ok(end) => end.entries.without(&this.entries).next().is_none(),
+        Err(_) => true,
+    };
+    check_content(this, before).is_ok() && this.state.resumes.iter().flatten().all(keeps)
+}
+
+/// The newest state from `id` on, back by `previous`, whose entries make a list.
+fn readable_by_previous(source: &impl Source, keys: &Keys, id: &Sha256Hash) -> Result<Option<Head>, Refused> {
+    for id in by_previous(source, keys, id)? {
+        match head(source, keys, &id) {
+            Err(why) if why.breaks_a_rule() || why.in_the_chain() => {}
+            found => return found.map(Some),
+        }
+    }
+    Ok(None)
+}
+
+/// The newest state before `id` that counts and whose entries make a list.
+fn readable_before<S: Source>(chains: &Chains<S>, id: &Sha256Hash) -> Result<Option<Head>, Refused> {
+    for (before, _) in chains.line(id).skip(1).filter(|(id, _)| chains.counts[id].is_ok()) {
+        match chains.head(&before) {
+            Err(why) if why.breaks_a_rule() => {}
+            found => return found.map(Some),
+        }
+    }
+    Ok(None)
 }
 
 /// Two changes of key contradict each other: whoever has a state of the keys before goes to what the states of all of them
@@ -552,13 +712,12 @@ fn in_dispute(source: &impl Source, keys: &Keys, mine: &Head, now_ms: u64) -> Re
     let undisputed = keys.undisputed();
     let line: Vec<Sha256Hash> = chains.line(&mine.id).map(|(id, _)| id).filter(|id| counting.contains(id)).collect();
     let mut base = None;
-    for (at, id) in line.iter().enumerate() {
+    for id in &line {
         // One at fault is no good one, and somebody who comes from before it would not take it.
         let good = head(source, keys, id).and_then(|this| {
             chains.counts[id].clone()?;
-            if let Some(previous) = line.get(at + 1) {
-                let previous = head(source, keys, previous)?;
-                follow(source, &undisputed, Some(&previous), &[], id, now_ms)?;
+            if let Some(previous) = readable_before(&chains, id)? {
+                follow_alone(source, &undisputed, Some(&previous), id, now_ms)?;
             }
             Ok(this)
         });
@@ -572,7 +731,7 @@ fn in_dispute(source: &impl Source, keys: &Keys, mine: &Head, now_ms: u64) -> Re
         break;
     }
     let back = base.as_ref().map(|base| base.id) != Some(mine.id);
-    let followed = follow(source, &undisputed, base.as_ref(), &[], &before, now_ms);
+    let followed = follow_alone(source, &undisputed, base.as_ref(), &before, now_ms);
     let back = back.then(|| base.map(Box::new));
     Ok(match followed.map(|followed| followed.outcome) {
         Ok(Outcome::Taken { head, unchecked, .. }) => {
@@ -585,25 +744,20 @@ fn in_dispute(source: &impl Source, keys: &Keys, mine: &Head, now_ms: u64) -> Re
 
 /// The newest state that the states of all changes of key in dispute go on from: what stood before stays valid.
 fn before_dispute(source: &impl Source, keys: &Keys) -> Result<Option<Sha256Hash>, Refused> {
-    let mut chains = Chains::new(source, keys);
-    let mut shared: Option<Sha256Hash> = None;
+    let mut shared: Option<Vec<Sha256Hash>> = None;
     for id in &keys.disputed {
         const WHAT: &str = "change of key";
         let json = source.signed(id).map_err(|e| ListError::Unreadable(WHAT, e))?.ok_or(ListError::Missing(WHAT))?;
-        let last = read::<KeyChange>(&json, id)?.1.last;
-        if last == keys.list() {
-            return Ok(None);
-        }
-        chains.load(&last, None)?;
-        shared = match shared {
-            None => Some(last),
-            Some(before) => match chains.shared(&before, &last) {
-                None => return Ok(None),
-                shared => shared,
-            },
-        };
+        let line = by_previous(source, keys, &read::<KeyChange>(&json, id)?.1.last)?;
+        shared = Some(match shared {
+            None => line,
+            Some(before) => {
+                let line = BTreeSet::from_iter(line);
+                before.into_iter().filter(|id| line.contains(id)).collect()
+            }
+        });
     }
-    Ok(shared)
+    Ok(shared.and_then(|line| line.first().copied()))
 }
 
 /// `whole`: the states are only compared, and nothing is taken instead of `tip`. Every chain is read down to its start, so
@@ -623,7 +777,9 @@ fn follow_in<S: Source>(
         }
         // Whoever has nothing yet takes what stood before.
         let Some(before) = before_dispute(source, keys)? else { return Err(Refused::KeysDisputed) };
-        let mut followed = follow(source, &keys.undisputed(), None, &[], &before, now_ms)?;
+        let undisputed = keys.undisputed();
+        let Some(good) = good_before(source, &undisputed, &before, now_ms)? else { return Err(Refused::KeysDisputed) };
+        let mut followed = follow(source, &undisputed, None, &[], &good.id, now_ms)?;
         if let Outcome::Taken { passed, .. } = &mut followed.outcome {
             *passed = Some(Refused::KeysDisputed);
         }
@@ -634,7 +790,12 @@ fn follow_in<S: Source>(
     if let Some(own) = mine {
         let stands = standing(source, keys, &own.id)?;
         if stands != Some(own.id) {
-            base = stands.map(|id| head(source, keys, &id)).transpose()?;
+            // The newest change of key says where to, also if the reader never took that state (protocol, 4.4).
+            let last = keys.newest().last.filter(|last| *last != keys.list());
+            base = match last.or(stands) {
+                Some(id) => good_before(source, keys, &id, now_ms)?,
+                None => None,
+            };
             back = Some(base.clone().map(Box::new));
         }
     }
@@ -718,19 +879,37 @@ fn follow_from<S: Source>(
         if !chains.resumed(&top, &base.id) {
             return Ok(Outcome::Contradiction { other: top, shared });
         }
-        before = shared.map(|id| chains.head(&id)).transpose()?;
+        before = match shared {
+            Some(id) => good_before(source, keys, &id, now_ms)?,
+            None => None,
+        };
     }
 
     // The ends of all branches the reader knows, and of those that a refused state was to join. Whoever stands before they
     // part takes none of them, but what all of them lead to.
+    let left = Cell::new(ENDS_MOST);
+    let told = |end: &Sha256Hash| {
+        let mut most = left.get();
+        let ends = chains.told_by(end, base.as_ref(), &mut most);
+        left.set(most);
+        ends
+    };
     let named = |state: &State| -> Vec<Sha256Hash> {
-        let ends = state.resumes.iter().flatten().filter(|_| base.is_some() && !whole);
-        ends.flat_map(|end| chains.told_by(end, base.as_ref())).collect()
+        if base.is_none() || whole || chains.alone {
+            return Vec::new();
+        }
+        let mut most = left.get();
+        let ends: Vec<Sha256Hash> = joined(state, &mut most).collect();
+        left.set(most);
+        ends.iter().flat_map(told).collect()
     };
     let faulty = chains.line(tip).take_while(|(id, _)| chains.counts[id].is_err());
-    let mut ends: Vec<Sha256Hash> = others.iter().flat_map(|end| chains.told_by(end, base.as_ref())).collect();
+    let mut ends: Vec<Sha256Hash> = others.iter().flat_map(told).collect();
     ends.extend(faulty.flat_map(|(_, link)| named(&link.state)));
-    let mut apart = None;
+    // What the own state goes on from is no branch.
+    let own: BTreeSet<Sha256Hash> = base.iter().flat_map(|base| chains.line(&base.id)).map(|(id, _)| id).collect();
+    ends.retain(|end| !own.contains(end));
+    let (mut apart, mut answers) = (None, None);
     let line: Vec<Sha256Hash> = chains.line(&top).map(|(id, _)| id).collect();
     for id in line.iter().take_while(|id| before.as_ref().is_none_or(|before| before.id != **id)) {
         let contradiction = |other, branch| Outcome::Contradiction { other, shared: chains.shared(id, branch) };
@@ -740,7 +919,12 @@ fn follow_from<S: Source>(
         // What a branch leads to by `previous` is no entry from a branch. All others have to be settled. Two resolutions of
         // the same contradiction lead to both of its branches: what is taken must not depend on which one is seen first.
         let goes_on = |end: &Sha256Hash| chains.line(end).any(|(before, _)| before == *id);
-        let settled: Vec<&Sha256Hash> = ends.iter().filter(|end| !goes_on(end)).collect();
+        let mut settled: Vec<&Sha256Hash> = ends.iter().filter(|end| !goes_on(end)).collect();
+        if settled.iter().any(|end| !chains.settles(id, end)) {
+            let answers =
+                answers.get_or_insert_with(|| chains.answers(ends.iter().copied().chain([top]), base.as_ref()));
+            settled.retain(|end| chains.resumed(id, end) || !chains.answered(answers, id, end));
+        }
         if let Some(end) = settled.iter().find(|end| !chains.resumed(id, end)) {
             apart.get_or_insert((**end, contradiction(**end, end)));
             continue;
@@ -755,7 +939,10 @@ fn follow_from<S: Source>(
             if let Some(own) = parted.as_ref().filter(|own| !chains.covers(&new, own)) {
                 return Ok(Err((top, contradiction(top, own))));
             }
-            if let Some(end) = settled.iter().find(|end| !chains.covers(&new, end)) {
+            let held = |end: &&&Sha256Hash| {
+                !chains.covers(&new, end) && !answers.as_ref().is_some_and(|all| chains.answered(all, id, end))
+            };
+            if let Some(end) = settled.iter().find(held) {
                 return Ok(Err((**end, contradiction(**end, end))));
             }
             let mut unchecked = chains.check(&new, before.as_ref())?;
@@ -768,8 +955,7 @@ fn follow_from<S: Source>(
                         }
                     }
                     Err(_) if unchecked.contains(branch) => {}
-                    // A state at fault before this one was repaired by it. Nobody ever took what it has.
-                    Err(why) if why.breaks_a_rule() && chains.line(id).any(|(before, _)| before == *branch) => {}
+                    Err(why) if why.breaks_a_rule() => {}
                     Err(_) => unchecked.push(*branch),
                 }
             }
@@ -784,7 +970,8 @@ fn follow_from<S: Source>(
                 apart.get_or_insert(found);
             }
             Err(why) if why.breaks_a_rule() => {
-                ends.extend(named(state));
+                ends.extend(named(state).into_iter().filter(|end| !own.contains(end)));
+                answers = None;
                 passed = passed.or(Some(why));
             }
             Err(why) => return Err(why),
@@ -793,18 +980,69 @@ fn follow_from<S: Source>(
     apart.map_or_else(|| behind(passed), |(_, contradiction)| Ok(contradiction))
 }
 
+/// The ids in `resumes`, as long as more may be followed.
+fn joined(state: &State, left: &mut usize) -> impl Iterator<Item = Sha256Hash> + use<> {
+    let ends: Vec<Sha256Hash> = state.resumes.iter().flatten().take(*left).copied().collect();
+    *left -= ends.len();
+    ends.into_iter()
+}
+
 /// The ends of the branches that these states tell a reader at `mine` of: one with a fault of the chain stands for the newest
-/// one before it that counts, and one with any fault for the branches it was to join as well. One that cannot be read stands
-/// for itself.
+/// one before it that counts, and one with any fault for the branches it was to join as well. So does one of which that
+/// cannot be told, because something it leads to is missing.
 pub fn told_by(source: &impl Source, keys: &Keys, mine: &Head, states: &BTreeSet<Sha256Hash>) -> BTreeSet<Sha256Hash> {
     let mut chains = Chains::new(source, keys);
     // If something of it is missing, the faults of the chain can still be told.
     let _ = chains.load(&mine.id, None);
-    let told = states.iter().flat_map(|id| match chains.load(id, None) {
-        Ok(()) => chains.told_by(id, Some(mine)),
-        Err(_) => BTreeSet::from([*id]),
-    });
-    told.collect()
+    let (mut open, mut left) = (Vec::from_iter(states.iter().copied()), ENDS_MOST);
+    let (mut seen, mut ends) = (BTreeSet::new(), BTreeSet::new());
+    while let Some(tip) = open.pop() {
+        if !seen.insert(tip) {
+            continue;
+        }
+        if chains.load(&tip, None).is_ok() {
+            ends.extend(chains.told_by(&tip, Some(mine), &mut left));
+            continue;
+        }
+        // Up to where can it be told?
+        let (mut line, mut at, mut whole) = (Vec::new(), tip, true);
+        while at != keys.list() && at != mine.id && !chains.links.contains_key(&at) {
+            match link(source, keys, &at) {
+                Ok(link) if line.is_empty() && link.place + 1 < keys.epochs().len() => break,
+                Ok(Link { fault: Some(Refused::VoidKey(_)), .. }) if line.is_empty() => break,
+                Ok(link) => {
+                    line.push((at, link.state.clone()));
+                    at = link.state.previous;
+                }
+                Err(_) => {
+                    whole = false;
+                    break;
+                }
+            }
+        }
+        let mut good = (whole && at != keys.list()).then_some(at);
+        while let Some((id, state)) = line.pop() {
+            whole = whole && (state.resumes.is_none() || chains.load(&id, None).is_ok());
+            if whole {
+                good = Some(id);
+            } else {
+                open.extend(joined(&state, &mut left));
+            }
+        }
+        open.extend(good.filter(|good| *good != mine.id));
+    }
+    ends
+}
+
+/// Those of `all` that lead to one of `ends` or settle it: [`follow`] has to know them, too, though they contradict nothing.
+pub fn answering(source: &impl Source, keys: &Keys, ends: &[Sha256Hash], all: &[Sha256Hash]) -> Vec<Sha256Hash> {
+    let mut chains = Chains::new(source, keys);
+    let mut there = |ids: &[Sha256Hash]| -> Vec<Sha256Hash> {
+        ids.iter().filter(|id| chains.load(id, None).is_ok()).copied().collect()
+    };
+    let (ends, all) = (there(ends), there(all));
+    let answers = |one: &Sha256Hash| !ends.contains(one) && ends.iter().any(|end| chains.settles(one, end));
+    all.into_iter().filter(answers).collect()
 }
 
 /// The ends of the branches these states stand in, with their numbers: those that none of the others leads to.
