@@ -393,6 +393,47 @@ fn a_version_that_cannot_be_compared() {
     assert_eq!(notices(&school), [Notice::Versions]);
 }
 
+/// A resolution with a wrong number, or that lost a work, tells of the branches it was to join, whether a folder has it as its newest state or only
+/// names it beside that.
+#[test]
+fn a_resolution_at_fault_hides_no_branch() {
+    for (beside, content) in [(false, false), (true, false), (false, true), (true, true)] {
+        let place = Place::new();
+        let (keeper, _) = place.kept("keeper", &["Faust"]);
+        let (one, two) = (place.dir("one"), place.dir("two"));
+        keeper.copy(&one).unwrap();
+        keeper.copy(&two).unwrap();
+        let school = place.library("school");
+        follow_new(&school, &one);
+        let foreign = Foreign::new(&place, &one);
+        let head = foreign.head();
+        let (a, b) = (foreign.sign(&head, &[], &head, ""), {
+            let mut with = head.clone();
+            let mut entry = with.entries.entries.values().next().unwrap().clone();
+            (entry.work, entry.title) = (Sha256Hash::of(b"Hamlet"), "Hamlet".into());
+            with.entries.entries.insert(entry.work, entry);
+            foreign.sign(&head, &[], &with, "")
+        });
+        // The number is that of an end that was said to be higher.
+        let mut higher = b.clone();
+        higher.state.number = 8;
+        // Or it has lost a work of one of them.
+        let bad = if content { foreign.sign(&a, &[&b], &a, "") } else { foreign.sign(&a, &[&higher], &b, "") };
+        assert_eq!(bad.state.number, if content { 3 } else { 9 });
+        if beside {
+            foreign.stick.set_state(&foreign.list, Some(&a.id)).unwrap();
+            foreign.stick.set_branches(&foreign.list, &[bad.id]).unwrap();
+        }
+        follow(&school, &one);
+        assert_eq!(school.list().unwrap().0[0].state.unwrap().0, 1, "{beside} {content}");
+        assert!(notices(&school).contains(&Notice::Versions), "{beside} {content}");
+        // So neither branch is taken alone afterwards.
+        foreign.stick.set_branches(&foreign.list, &[]).unwrap();
+        foreign.stick.set_state(&foreign.list, Some(&b.id)).unwrap();
+        assert!(matches!(follow(&school, &one).became, Became::Contradiction { .. }), "{beside} {content}");
+    }
+}
+
 /// Whoever sees a state that joins two branches badly knows of the other branch from then on.
 #[test]
 fn a_bad_resolution_tells_of_the_other_branch() {

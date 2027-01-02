@@ -284,6 +284,48 @@ impl<'a, S: Source> Chains<'a, S> {
         (standing(self.source, self.keys, &good) == Ok(Some(good))).then_some(good)
     }
 
+    /// The ends of the branches that `tip` tells a reader at `mine` of: itself if it counts. One with a fault of the chain
+    /// stands for the newest one before it that counts. And whatever the fault is: what the faulty states after the last
+    /// good one were to join are branches, too.
+    fn told_by(&self, tip: &Sha256Hash, mine: Option<&Head>) -> BTreeSet<Sha256Hash> {
+        let own: BTreeSet<Sha256Hash> = mine.iter().flat_map(|mine| self.line(&mine.id)).map(|(id, _)| id).collect();
+        let (mut open, mut seen, mut ends) = (vec![*tip], BTreeSet::new(), BTreeSet::new());
+        while let Some(id) = open.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            ends.extend(self.newest_good(&id));
+            let new: Vec<(Sha256Hash, &Link)> = self.line(&id).take_while(|(id, _)| !own.contains(id)).collect();
+            // Entries are read only if something depends on it.
+            let joins = new.iter().rposition(|(_, link)| link.state.resumes.is_some());
+            for (id, link) in new.iter().take(joins.map_or(0, |last| last + 1)) {
+                let faulty = match self.counts.get(id) {
+                    Some(Err(_)) => true,
+                    Some(Ok(_)) => self.content_at_fault(id, mine),
+                    None => false,
+                };
+                if !faulty {
+                    break;
+                }
+                // A void state says nothing.
+                let old = link.place + 1 < self.keys.epochs().len();
+                let void = matches!(link.fault, Some(Refused::VoidKey(_)))
+                    || old && standing(self.source, self.keys, id) != Ok(Some(*id));
+                if !void {
+                    open.extend(link.state.resumes.iter().flatten());
+                }
+            }
+        }
+        ends
+    }
+
+    /// Whether the content of a state that counts breaks a rule for a reader at `mine`.
+    fn content_at_fault(&self, id: &Sha256Hash, mine: Option<&Head>) -> bool {
+        let before = mine.and_then(|mine| self.shared(&mine.id, id)).map(|id| self.head(&id)).transpose();
+        let checked = before.and_then(|before| self.check(&self.head(id)?, before.as_ref()));
+        checked.is_err_and(|why| why.breaks_a_rule())
+    }
+
     /// Whether `tip` leads to `to`, also through a branch whose contradiction it has resolved.
     fn leads_to(&self, tip: &Sha256Hash, to: &Sha256Hash) -> bool {
         let (mut open, mut seen) = (vec![*tip], BTreeSet::new());
@@ -681,13 +723,12 @@ fn follow_from<S: Source>(
 
     // The ends of all branches the reader knows, and of those that a refused state was to join. Whoever stands before they
     // part takes none of them, but what all of them lead to.
-    let counting = |end: &Sha256Hash| chains.newest_good(end).filter(|good| good == end);
     let named = |state: &State| -> Vec<Sha256Hash> {
         let ends = state.resumes.iter().flatten().filter(|_| base.is_some() && !whole);
-        ends.filter_map(counting).collect()
+        ends.flat_map(|end| chains.told_by(end, base.as_ref())).collect()
     };
     let faulty = chains.line(tip).take_while(|(id, _)| chains.counts[id].is_err());
-    let mut ends: Vec<Sha256Hash> = others.iter().filter_map(|end| chains.newest_good(end)).collect();
+    let mut ends: Vec<Sha256Hash> = others.iter().flat_map(|end| chains.told_by(end, base.as_ref())).collect();
     ends.extend(faulty.flat_map(|(_, link)| named(&link.state)));
     let mut apart = None;
     let line: Vec<Sha256Hash> = chains.line(&top).map(|(id, _)| id).collect();
@@ -748,6 +789,20 @@ fn follow_from<S: Source>(
         }
     }
     apart.map_or_else(|| behind(passed), |(_, contradiction)| Ok(contradiction))
+}
+
+/// The ends of the branches that these states tell a reader at `mine` of: one with a fault of the chain stands for the newest
+/// one before it that counts, and one with any fault for the branches it was to join as well. One that cannot be read stands
+/// for itself.
+pub fn told_by(source: &impl Source, keys: &Keys, mine: &Head, states: &BTreeSet<Sha256Hash>) -> BTreeSet<Sha256Hash> {
+    let mut chains = Chains::new(source, keys);
+    // If something of it is missing, the faults of the chain can still be told.
+    let _ = chains.load(&mine.id, None);
+    let told = states.iter().flat_map(|id| match chains.load(id, None) {
+        Ok(()) => chains.told_by(id, Some(mine)),
+        Err(_) => BTreeSet::from([*id]),
+    });
+    told.collect()
 }
 
 /// The ends of the branches these states stand in, with their numbers: those that none of the others leads to.

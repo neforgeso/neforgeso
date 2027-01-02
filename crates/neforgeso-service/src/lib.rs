@@ -47,7 +47,7 @@ pub use shelf::{EXIT, Shelf, Unreadable};
 pub use transfer::{Became, Report, Work, Works};
 use transfer::{
     Relation, Target, condition, joined, keep_branches, keep_changes, keys_in, led_to, passed_by, relation, relations,
-    transfer, turned_up,
+    told_by, transfer, turned_up,
 };
 
 /// The largest of the device's own files that is read.
@@ -315,6 +315,22 @@ impl Library {
         disputed
     }
 
+    /// The ends of the branches that these states of a copy tell of. What is in mind already is an end, and is not read again.
+    fn told_by(
+        &self,
+        copy: &Folder,
+        list: &Sha256Hash,
+        states: BTreeSet<Sha256Hash>,
+        known: &Known,
+    ) -> Result<BTreeSet<Sha256Hash>> {
+        let mind: BTreeSet<Sha256Hash> = self.in_mind(list)?.iter().map(|one| one.other).collect();
+        let (mut ends, new): (BTreeSet<_>, BTreeSet<_>) = states.into_iter().partition(|id| mind.contains(id));
+        if !new.is_empty() {
+            ends.extend(told_by(copy, &self.folder, list, new, known));
+        }
+        Ok(ends)
+    }
+
     /// Learns of branches that a copy names: each is only a hint, and counts if it contradicts the own state. Its newest
     /// state is kept as well if it was refused because it breaks a rule. Whoever forgot it would take another one in its
     /// place, and part from those who saw no fault in it.
@@ -330,6 +346,7 @@ impl Library {
             named.extend(joined(copy, &tip));
         }
         named.extend(copy.state(list).ok().flatten());
+        let mut named = self.told_by(copy, list, named, &known)?;
         let there = named.clone();
         // Those that go on from the own state may contradict one that is in mind already.
         named.extend(self.in_mind(list)?.iter().map(|one| one.other));
@@ -930,6 +947,7 @@ impl Library {
             // Before the branches part, it takes what all of them go on from.
             named.extend(self.in_mind(list)?.iter().map(|one| one.other));
             named.extend(copy.state(list)?);
+            let named = self.told_by(copy, list, named, &known)?;
             others.extend(parted(copy, &self.folder, list, named.into_iter().collect(), &known));
         }
         let others: Vec<Sha256Hash> = others.into_iter().collect();

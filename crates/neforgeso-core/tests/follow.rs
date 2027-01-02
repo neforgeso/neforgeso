@@ -1333,6 +1333,22 @@ fn write_vectors() {
     let hidden = w.forge(1, q, &q.entries, |s| s.number = 9);
     known("the other branch ends with a fault of the chain", Some(&one), p.id, &[hidden], start, "taken", to_two);
     known("the same, and it comes first", Some(&one), hidden, &[p.id], start, "taken", to_two);
+    // Nor does a resolution at fault hide the branches it was to join, whoever names it, or that one of them goes on to a
+    // fault (4.3, 4.4).
+    known("another branch ends with a resolution at fault", Some(&one), p.id, &[wrong], start, "taken", to_two);
+    let bad_end = vec![p.id, hidden];
+    let wrong = w.forge(1, p, &p.entries, |s| (s.number, s.resumes) = (9, Some(bad_end.clone())));
+    known("a resolution names an end with a fault of the chain", Some(&one), wrong, &[], start, "taken", to_two);
+    known("the same, and only another branch ends with it", Some(&one), p.id, &[wrong], start, "taken", to_two);
+    known(
+        "a branch ends with a resolution whose content is at fault",
+        Some(&one),
+        p.id,
+        &[lost],
+        start,
+        "taken",
+        to_two,
+    );
     let bad = w.forge(1, &two, &works(&["a"]), |_| ());
     let bad = neforgeso_core::follow::head(&w.all, &begin, &bad).unwrap();
     let names = ["a", "b", "c"];

@@ -210,6 +210,23 @@ pub(crate) enum Relation {
     Unclear,
 }
 
+/// The ends of the branches that states in `from` tell of, also those that one with a fault of the chain was to join.
+pub(crate) fn told_by(
+    from: &Folder,
+    to: &Folder,
+    list: &Sha256Hash,
+    states: BTreeSet<Sha256Hash>,
+    known: &Known,
+) -> BTreeSet<Sha256Hash> {
+    let named = [to, from].into_iter().flat_map(|folder| folder.keys(list).unwrap_or_default());
+    let Ok((_, _, keys)) = keys_in(&Both::new(to, from), list, named, known) else { return states };
+    let both = Both::new(to, from).knowing(&keys);
+    match to.state(list).ok().flatten().and_then(|id| taken(&both, &id).ok()) {
+        Some(mine) => follow::told_by(&both, &keys, &mine, &states),
+        None => states,
+    }
+}
+
 pub(crate) fn relation(
     from: &Folder,
     to: &Folder,
