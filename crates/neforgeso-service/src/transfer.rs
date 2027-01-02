@@ -238,6 +238,20 @@ pub(crate) fn relation(
     relations(from, to, list, &[*other], known, now_ms)[0]
 }
 
+/// Those of `all` that lead to one of `ends` or settle it.
+pub(crate) fn answering(
+    from: &Folder,
+    to: &Folder,
+    list: &Sha256Hash,
+    ends: &[Sha256Hash],
+    all: &[Sha256Hash],
+    known: &Known,
+) -> Vec<Sha256Hash> {
+    let named = [to, from].into_iter().flat_map(|folder| folder.keys(list).unwrap_or_default());
+    let Ok((_, _, keys)) = keys_in(&Both::new(to, from), list, named, known) else { return Vec::new() };
+    follow::answering(&Both::new(to, from).knowing(&keys), &keys, ends, all)
+}
+
 /// The same for the branches that end with `others`, in their order.
 pub(crate) fn relations(
     from: &Folder,
@@ -346,6 +360,19 @@ fn led_by(source: &impl Source, list: &Sha256Hash, tip: &Sha256Hash) -> Result<V
 /// The ends of the branches that a state says it joins.
 pub(crate) fn joined(folder: &Folder, state: &Sha256Hash) -> Vec<Sha256Hash> {
     object::<State>(folder, state).ok().and_then(|(_, state)| state.resumes).unwrap_or_default()
+}
+
+/// Whether `state` or one before it, back to one of `own`, joins branches.
+pub(crate) fn joins(folder: &Folder, list: &Sha256Hash, state: &Sha256Hash, own: &BTreeSet<Sha256Hash>) -> bool {
+    let mut next = *state;
+    while next != *list && !own.contains(&next) {
+        let Ok((_, state)) = object::<State>(folder, &next) else { return false };
+        if state.resumes.is_some() {
+            return true;
+        }
+        next = state.previous;
+    }
+    false
 }
 
 /// Those of `ends` that a later one of them leads to, as far as this folder has the states between.

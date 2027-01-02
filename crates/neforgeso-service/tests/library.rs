@@ -491,6 +491,38 @@ fn a_bad_resolution_tells_of_the_other_branch() {
     assert!(museum.list().unwrap().0[0].stands_still());
 }
 
+/// If an end of the newest state is missing, nobody takes that state. But its other ends are branches, and are kept in mind.
+#[test]
+fn a_state_nobody_can_judge_tells_of_its_ends() {
+    let place = Place::new();
+    let (keeper, _) = place.kept("keeper", &["Faust"]);
+    let one = place.dir("one");
+    keeper.copy(&one).unwrap();
+    let school = place.library("school");
+    follow_new(&school, &one);
+    let foreign = Foreign::new(&place, &one);
+    let head = foreign.head();
+    let version = |title: &str| {
+        let mut with = head.clone();
+        let mut entry = with.entries.entries.values().next().unwrap().clone();
+        (entry.work, entry.title) = (Sha256Hash::of(title.as_bytes()), title.into());
+        with.entries.entries.insert(entry.work, entry);
+        foreign.sign(&head, &[], &with, "")
+    };
+    let (known, missing, third) = (version("Emma"), version("Hamlet"), version("Werther"));
+    let joined = foreign.sign(&known, &[&missing], &missing, "");
+    let hex = missing.id.to_string()[7..].to_owned();
+    fs::remove_file(one.join("neforgeso/v0/signed/sha256").join(&hex[..2]).join(&hex)).unwrap();
+    assert_eq!(foreign.head().id, joined.id);
+    follow(&school, &one);
+    assert_eq!(school.list().unwrap().0[0].state.unwrap().0, 1);
+    // So a third branch is not taken alone afterwards.
+    foreign.stick.set_state(&foreign.list, Some(&third.id)).unwrap();
+    let report = follow(&school, &one);
+    assert!(matches!(report.became, Became::Contradiction { .. }), "{:?}", report.became);
+    assert_eq!(report.state.unwrap().0, 1);
+}
+
 /// Whoever still stands before the two versions takes neither of them from a stick that names both.
 #[test]
 fn a_stick_that_names_both_versions() {

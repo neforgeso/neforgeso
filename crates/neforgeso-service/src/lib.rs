@@ -46,8 +46,8 @@ pub use secrets::Secrets;
 pub use shelf::{EXIT, Shelf, Unreadable};
 pub use transfer::{Became, Report, Work, Works};
 use transfer::{
-    Relation, Target, condition, joined, keep_branches, keep_changes, keys_in, led_to, passed_by, relation, relations,
-    told_by, transfer, turned_up,
+    Relation, Target, answering, condition, joined, joins, keep_branches, keep_changes, keys_in, led_to, passed_by,
+    relation, relations, told_by, transfer, turned_up,
 };
 
 /// The largest of the device's own files that is read.
@@ -346,6 +346,18 @@ impl Library {
             named.extend(joined(copy, &tip));
         }
         named.extend(copy.state(list).ok().flatten());
+        // One that cannot be judged says that there are branches, even if only one of them is here and goes on from the own
+        // state.
+        for id in named.iter().filter(|id| !own.contains(id) && joins(copy, list, id, &own)) {
+            if relation(copy, &self.folder, list, id, &known, now_ms()) != Relation::Unclear {
+                continue;
+            }
+            let ends = self.told_by(copy, list, BTreeSet::from([*id]), &known)?;
+            let ends: Vec<Sha256Hash> = ends.into_iter().filter(|end| !own.contains(end)).collect();
+            keep_branches(copy, &self.folder, list, &ends, &known)?;
+            let shared = self.folder.state(list)?;
+            self.remember(list, ends.into_iter().map(|other| Contradiction { list: *list, other, shared }).collect())?;
+        }
         let mut named = self.told_by(copy, list, named, &known)?;
         let there = named.clone();
         // Those that go on from the own state may contradict one that is in mind already.
@@ -955,7 +967,12 @@ impl Library {
             named.extend(self.in_mind(list)?.iter().map(|one| one.other));
             named.extend(copy.state(list)?);
             let named = self.told_by(copy, list, named, &known)?;
-            others.extend(parted(copy, &self.folder, list, named.into_iter().collect(), &known));
+            let named = Vec::from_iter(named);
+            others.extend(parted(copy, &self.folder, list, named.clone(), &known));
+            if !others.is_empty() {
+                let ends = Vec::from_iter(others.iter().copied());
+                others.extend(answering(copy, &self.folder, list, &ends, &named, &known));
+            }
         }
         let others: Vec<Sha256Hash> = others.into_iter().collect();
         self.note_tip(list, &mut known);
