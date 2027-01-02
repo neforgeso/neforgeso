@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Following a catalogue (protocol, 4.3 to 4.6): what a reader takes over, and what it refuses.
 //!
-//! The whole chain of states down to the last one taken, or to the first one, is read and checked. The short way over
-//! `earlier` is checked as well, but not used yet: it is worth it only over a network.
+//! The whole chain of states down to the last one taken, or to the first one, is read and checked. `earlier` is checked as
+//! well, but leads past no state: over a network it helps to fetch many of them at the same time.
 
 use std::{
     cell::{Cell, RefCell},
@@ -708,12 +708,15 @@ pub fn taken(source: &impl Source, id: &Sha256Hash) -> Result<Head, Refused> {
 }
 
 /// Where a list stands whose newest state here is `tip`, with everything before it checked as a reader would who comes
-/// new – but for the date, so that its keeper can go on after a clock was wrong. `None` if no state counts.
+/// new – but for the date, so that its keeper can go on after a clock was wrong, and for ends of joined branches that are
+/// missing: whoever went back after a change of key may stand here without them. `None` if no state counts.
 pub fn own(source: &impl Source, keys: &Keys, tip: &Sha256Hash) -> Result<Option<Head>, Refused> {
     let view = View::new(source, keys);
     let Some(stands) = view.standing(tip)? else { return Ok(None) };
     let mut chains = Chains::new(&view);
-    chains.load(&stands, None)?;
+    if chains.load(&stands, None).is_err() {
+        chains.load_line(&stands)?;
+    }
     chains.counts[&stands].clone()?;
     let head = chains.head(&stands)?;
     check_content(&head, None)?;

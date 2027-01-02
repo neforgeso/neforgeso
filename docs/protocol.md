@@ -5,7 +5,7 @@ nav_order: 2
 
 # The protocol between nodes
 
-**Draft 0.16, 2027-01-02.** A proposal, to be discussed. A first program speaks the part that needs no network, and everything in it may change. Decided are
+**Draft 0.17, 2027-01-02.** A proposal, to be discussed. A first program speaks the part that needs no network, and everything in it may change. Decided are
 pledges for whole shelves, silent nodes, and, from the first version on, Tor, direct ways through routers and private networks. Three independent reviews attacked earlier drafts, the last one the program as well, and a small simulation played section 6 with a hundred nodes; what they found is worked in
 here. What is not settled is marked **OPEN**. The principles are in
 [the design](design.md), section 1; why there is such a library at all is in the [whitepaper](https://github.com/neforgeso/whitepaper).
@@ -237,12 +237,12 @@ A signed object of the kind `neforgeso_state`:
 ```
 
 - `previous` is the id of the state before, and `number` MUST be exactly one higher, except in a state with `resumes` (section 4.4). The first state has number 1 and names the founding record.
-- `earlier` is the id of the last state before this one whose number is divisible by 100, if there is one – here number 300. With it, a reader who was away for long gets back in a few steps. It MUST be the state that `previous` leads to at that number: a reader follows `previous` down to the next number divisible by 100 and
-  compares, before it jumps.
+- `earlier` is the id of the last state before this one whose number is divisible by 100, if there is one – here number 300. With it, a reader who was away for long need not fetch one state after the other: it follows `earlier` down and fetches the states of several hundreds at the same time. It MUST be the state that `previous` leads to at that number.
 - `keys` is the id of the newest change of key. After a change every state MUST have it, before the first one none.
-- **Following.** A reader takes a state only if `earlier` and `previous` lead back to the last state it took. For that, it fetches the states between with `get`; each takes about 5 KB.
+- **Following.** A reader takes a state only if `previous` leads back to the last state it took, or to the founding record if it has taken none, and only when it has every state between, and those that the ends in `resumes` of one of them lead to. For that, it fetches them with `get`; each takes about 5 KB. `earlier` leads past none of them:
+  one of those between can carry `resumes`, and then the state to be taken has to have the works of the branches named there (section 4.4); and after a change of key whoever goes back needs them all. If one is missing, the reader stays where it is and fetches it.
 - **A fault of the chain** is everything that an event of this version (section 2) alone shows to be wrong: a state that has not the form described here – also if `parts` is no power of two or above the limit (section 11) –, a wrong `number`, `previous`, `earlier`, `keys` or `resumes`, or keys in the wrong order. Everybody sees it alike. So a state with one does not count, nor does any that leads back through it, and it makes no contradiction. The keeper signs a right one in its place, with the same number.
-  `earlier` can be checked only by whoever has the states between. Who cannot, and sees two states with the same `previous`, fetches them before it speaks of a contradiction.
+  `earlier` can be checked only by whoever has the states between. Who has not takes no fault from it, even if it looks wrong, and if it sees two states with the same `previous`, it fetches them before it speaks of a contradiction.
 - **A fault of the content** is everything else that breaks a rule and shows only in index and parts: a `count`, `parts` or `shelves` that do not fit them, entries that are gone or wrong (section 4.6). The state counts, but nobody takes it. A reader compares a new state only with the last one it **took**, not with those it skipped or refused.
 - **Going back to a good one.** If the newest state has a fault, the reader takes the newest one before it that has none and comes after the last one it took; without such a one it stays where it is. It always says that there is a newer one with a fault. So one slip of the keeper does not shut out those who come new.
   "Before" is what `previous` leads to, also if `previous` itself is wrong.
@@ -256,7 +256,7 @@ A signed object of the kind `neforgeso_state`:
 - **A fault is shown.** Whether a state breaks a rule can depend on where a reader stood. So whoever refuses a state for a broken rule keeps it, and the last one it took, each with index and parts, tells its operator and hands both on.
   Whoever gets them checks the same and treats the list as standing still until the repair, as in section 4.4.
 - **How often.** A reader takes at most one state a day of a list of holdings, and 24 a day of any other. If there are more, it takes the newest and skips the rest.
-- **How long.** Of catalogues and lists of operators every node keeps all states it took; of holdings those of the last year. Parts and indexes of old states MAY be dropped after 90 days, since a theft may be noticed late. Never dropped are those of a state that a change of key names in `last`
+- **How long.** As long as a node follows a list, of whatever kind, it drops none of its signed states, neither those it took nor those of a branch nor those it skipped or refused, and copies along what its newest state, a branch or a change of key leads to, by `previous` or `resumes`: nowhere does that get a gap. With one state a day that is less than 2 MB a year for a list, with 24 a day about 44 MB. **OPEN:** how many states a list may have. A keeper, or a thief with the key, can sign any number, and whoever comes new has to fetch them all. Parts and indexes of old states MAY be dropped after 90 days, since a theft may be noticed late. Never dropped are those of a state that a change of key names in `last`
   (section 4.5), that branches of a contradiction share, that `resumes` names, or that `from` names: whoever goes back to it, or checks what came of it, needs its entries. They are copied along with the newest ones, and so are those of the state before the newest.
 - If the entries of a state a reader has to go back to cannot be had, it stays where it is, takes nothing new, and says so.
 - Everybody who follows a list MAY hand on its states and parts. It does not matter who brings them.
@@ -542,7 +542,7 @@ there is none, the connection ends.
 ```
 
 The asker applies them, builds the parts – as many as the state says – and the index again and compares the hash with the state. If it does not match, it discards the
-answer and fetches the parts. So the answer needs no trust. A node that no longer has the old state answers `unknown`.
+answer and fetches the parts. So the answer needs no trust. A node that no longer has index and parts of the old state answers `unknown`.
 
 ### 5.4 `get`
 
@@ -759,7 +759,7 @@ neforgeso/
 - `state` holds one id, `keys` an array of ids, both as canonical JSON: `"sha256:…"` and `["sha256:…", "sha256:…"]`. Without a change of key, `keys` is `[]` or missing. An id in it that leads to nothing is
   passed over and shown.
 - **Below `neforgeso/` there are only ordinary folders and files.** A program that writes MUST refuse links there, and opens nothing that is no ordinary file. Otherwise a prepared stick could make it write over files elsewhere.
-- `state` is written last, when everything it leads to is there, also what the changes of key in `keys` lead to. So an interrupted copy still names the old state, or none; then it is incomplete, and nothing is taken from it.
+- `state` is written last, when everything it leads to is there, also what the changes of key in `keys` lead to. So an interrupted copy still names the old state, or none; then it is incomplete, and nothing is taken from it. Who went back past an end that is missing (section 4.4) writes it without that one, and says so: whoever has to go back, too, can use it, and whoever comes new waits for the end.
 - **A folder names one newest state per list.** If whoever writes it knows branches that contradict this state or, going on from it, each other (section 4.4), `branches` holds their ends, an array of at most 100 ids like `keys`, and the folder has their states with the index and the parts of each end. Those already named there stay, as long as they
   contradict the state or each other. So a keeper without a network learns of a branch that only a reader with two sticks has seen. It is only a hint: each end is checked like any other state, and one that leads to nothing is passed over.
 
@@ -981,6 +981,7 @@ A flood still makes a node slow. Then the asker goes to another holder, chosen a
 | all copies in countries that ban the work at once | nodes in new countries first; the software shows the number | with only three countries this can happen, so the aim is five |
 | all copies with one company | `host`, a warning, and others first | wrong statements |
 | an old state shown as the newest | the time in the witnesses' signatures | lists without a log |
+| a signed state that everybody has lost | every node that follows a list keeps all of them | whoever comes new, or stands before it, takes nothing later; if nobody finds it, a new list with `from` begins |
 | a keeper who shows different people different lists | the chain of states, log and witnesses | three dishonest witnesses are enough for a while, until states are compared |
 | stolen key, or a stolen recovery key | a planned change with both keys beats all others; readers go back to the last valid state | whoever steals both can take the list over or bring it to a standstill; then a new one begins |
 | a stolen recovery key, and a change that names an invented state in `last` | a planned change beats it | until then everybody who heard of it stands still, and whoever comes new gets nothing |
@@ -1022,6 +1023,7 @@ exception is what security rests on: cryptographic primitives, TLS and Tor stay 
 
 - **OPEN:** whether it helps or harms an operator before the law that nobody picks the single works on a shelf. Needs legal advice.
 - Somebody in danger suggests a work through a person of trust in a safe place, who becomes the sponsor. The protocol has no channel of its own for this, and promises no protection.
+- **OPEN:** how many states a list may have (4.3).
 - **OPEN:** the form of `removed` in a catalogue entry (4.6).
 - **OPEN:** who keeps operator lists besides falkOSS (4.8).
 - **OPEN:** whether witnesses use the hybrid keys as well. C2SP defines Ed25519 and ML-DSA-44 and recommends the latter for new ones.

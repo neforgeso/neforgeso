@@ -779,7 +779,36 @@ fn many_entries_lie_in_several_parts() {
     assert_eq!(w.take(None, &head.id), head);
 }
 
-/// An old pair of keys, found years later, must not take over the list of those who have long followed the change.
+/// `earlier` helps to fetch what is between, but leads past nothing.
+#[test]
+fn a_state_between_is_missing() {
+    let mut w = World::new();
+    let mut line: Vec<Head> = Vec::new();
+    for _ in 0..201 {
+        line.push(w.publish(1, line.last(), &["a"]));
+    }
+    let (tip, gone) = (&line[200], line[149].id);
+    assert_eq!((tip.state.earlier, line[199].state.earlier), (Some(line[199].id), Some(line[99].id)));
+    let side = w.publish(1, Some(&line[199]), &["a", "x"]);
+    let begin = w.keys();
+    w.change(2, Some(1), 3, 4, Some(tip));
+    let keys = w.keys();
+    let kept = w.all.0.remove(&gone).unwrap();
+    // Also if a hundred that `earlier` names was taken before, and for whoever has nothing yet or has to go back.
+    for mine in [None, Some(&line[99]), Some(&line[148])] {
+        assert_eq!(follow(&w.all, &begin, mine, &[], &tip.id, NOW), Err(ListError::Missing("state").into()));
+    }
+    assert!(follow(&w.all, &keys, Some(&side), &[], &tip.id, NOW).is_err());
+    // Whoever stands behind the gap needs nothing of it.
+    assert_eq!(taken(follow(&w.all, &begin, Some(&line[150]), &[], &tip.id, NOW).unwrap()).0.id, tip.id);
+    w.all.0.insert(gone, kept);
+    for mine in [None, Some(&line[99]), Some(&line[148])] {
+        assert_eq!(taken(follow(&w.all, &begin, mine, &[], &tip.id, NOW).unwrap()).0.id, tip.id);
+    }
+    let back = follow(&w.all, &keys, Some(&side), &[], &tip.id, NOW).unwrap().back;
+    assert_eq!(back.unwrap().unwrap().id, tip.id);
+}
+
 /// Counts how often each signed object is read.
 struct Counting<'a>(&'a Memory, std::cell::RefCell<BTreeMap<Sha256Hash, u32>>);
 
@@ -836,6 +865,7 @@ fn head_of(w: &World, id: &Sha256Hash) -> bool {
     head(&w.all, &w.keys(), id).is_ok()
 }
 
+/// An old pair of keys, found years later, must not take over the list of those who have long followed the change.
 #[test]
 fn a_change_becomes_final() {
     for planned in [None, Some(1)] {

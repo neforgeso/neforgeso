@@ -141,23 +141,42 @@ impl Source for Both<'_> {
 }
 
 /// A state and all it leads to, also through the branches of a contradiction it resolved, but for what is in `known`. They
-/// were checked before.
+/// were checked before. What `previous` leads to has to be there; the end of a joined branch, and what is before it, may be
+/// missing, as for whoever went back after a change of key. Whether a state may be taken without it was decided before.
 fn history(
     source: &impl Source,
     list: &Sha256Hash,
     tip: &Sha256Hash,
     known: &BTreeSet<Sha256Hash>,
 ) -> Result<Vec<(Signed, State)>> {
-    let (mut found, mut seen, mut open) = (Vec::new(), BTreeSet::new(), vec![*tip]);
-    while let Some(id) = open.pop() {
+    let (mut found, mut seen, mut open) = (Vec::new(), BTreeSet::new(), Vec::new());
+    let mut next = Some((*tip, true));
+    while let Some((id, needed)) = next {
         if id != *list && !known.contains(&id) && seen.insert(id) {
-            let (signed, state) = object::<State>(source, &id)?;
-            open.extend(state.resumes.iter().flatten());
-            open.push(state.previous);
-            found.push((signed, state));
+            match object::<State>(source, &id) {
+                Ok((signed, state)) => {
+                    // The own line comes first, so that nothing of it is taken for a part of a branch.
+                    open.extend(
+                        state.resumes.iter().flatten().filter(|end| **end != state.previous).map(|end| (*end, false)),
+                    );
+                    next = Some((state.previous, needed));
+                    found.push((signed, state));
+                    continue;
+                }
+                Err(why) if needed => return Err(why),
+                Err(_) => {}
+            }
         }
+        next = open.pop();
     }
     Ok(found)
+}
+
+/// How many states that one of these leads to are not among them: ends of joined branches, or what is before those.
+fn lost(list: &Sha256Hash, history: &[(Signed, State)]) -> usize {
+    let there: BTreeSet<Sha256Hash> = history.iter().map(|(signed, _)| signed.id()).chain([*list]).collect();
+    let named = history.iter().flat_map(|(_, state)| state.resumes.iter().flatten().chain([&state.previous]));
+    named.filter(|id| !there.contains(id)).collect::<BTreeSet<_>>().len()
 }
 
 fn object<T: Kind>(source: &impl Source, id: &Sha256Hash) -> Result<(Signed, T)> {
@@ -357,6 +376,12 @@ fn led_by(source: &impl Source, list: &Sha256Hash, tip: &Sha256Hash) -> Result<V
     Ok(line)
 }
 
+/// Whether `tip` leads to `before` by `previous`, or to the founding record if that is none.
+fn goes_on(source: &impl Source, list: &Sha256Hash, tip: &Sha256Hash, before: Option<&Head>) -> bool {
+    led_by(source, list, tip)
+        .is_ok_and(|line| before.is_none_or(|before| before.id != *tip && line.contains(&before.id)))
+}
+
 /// The ends of the branches that a state says it joins.
 pub(crate) fn joined(folder: &Folder, state: &Sha256Hash) -> Vec<Sha256Hash> {
     object::<State>(folder, state).ok().and_then(|(_, state)| state.resumes).unwrap_or_default()
@@ -554,6 +579,13 @@ pub(crate) fn transfer(
     let had = mine.clone();
     let followed = match follow(&both, &view, mine.as_ref(), others, &tip, now_ms) {
         Ok(followed) => followed,
+        // A joined end may be missing that only whoever comes new needs. A copy goes on to where the library stands all the same.
+        Err(Refused::List(_))
+            if target == Target::Copy && others.is_empty() && goes_on(&both, list, &tip, mine.as_ref()) =>
+        {
+            let head = Box::new(taken(&both, &tip)?);
+            Followed { back: None, outcome: Outcome::Taken { head, passed: None, unchecked: Vec::new(), apart: None } }
+        }
         Err(why) => {
             // That two changes of key contradict each other is worth knowing wherever the copy is taken next.
             if why == Refused::KeysDisputed {
@@ -636,6 +668,13 @@ pub(crate) fn transfer(
         entries_too(&both, to, list, &head.state)?;
         let states = history(&both, list, &head.id, &BTreeSet::new())?;
         forks_too(&both, to, list, &states);
+        let lost = lost(list, &states);
+        if lost > 0 {
+            notes.push(format!(
+                "{} of a branch joined before cannot be found. Whoever comes new takes nothing of this catalogue without that",
+                count(lost, "state")
+            ));
+        }
         for (signed, state) in &states {
             to.put_signed(signed)?;
             if state.resumes.is_some() {

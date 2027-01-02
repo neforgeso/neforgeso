@@ -757,6 +757,69 @@ fn a_hundred_branches_are_kept_in_mind() {
     assert_eq!(in_mind(&place, "keeper").0, 1);
 }
 
+/// The end of a branch that was joined long ago is lost everywhere. Whoever took a thief's state comes back all the same.
+#[test]
+fn a_lost_branch_does_not_stop_a_rescue() {
+    let place = Place::new();
+    let (keeper, code) = place.kept("keeper", &["Faust"]);
+    copy_all(&place.0.join("keeper"), &place.0.join("backup"));
+    copy_all(&place.0.join("keeper-keys"), &place.0.join("backup-keys"));
+    let backup = place.library("backup");
+    let (one, two) = (place.dir("one"), place.dir("two"));
+    for (library, work, stick) in [(&keeper, "Emma", &one), (&backup, "Hamlet", &two)] {
+        place.add(library, work);
+        library.publish().unwrap();
+        library.copy(stick).unwrap();
+    }
+    let lost = Foreign::new(&place, &two).head().id;
+    follow(&keeper, &two);
+    assert_eq!(keeper.resolve().unwrap().number, 3);
+    let school = place.library("school");
+    keeper.copy(&one).unwrap();
+    follow_new(&school, &one);
+    let thief = Foreign::new(&place, &one);
+    let head = thief.head();
+    thief.sign(&head, &[], &head, "");
+    assert_eq!(follow(&school, &one).state.unwrap().0, 4);
+
+    keeper.commit(keeper.change_key(None, &code, false, None).unwrap()).unwrap();
+    place.add(&keeper, "Iliad");
+    keeper.publish().unwrap();
+    let new = place.dir("new");
+    keeper.copy(&new).unwrap();
+    let name = lost.to_string().split_off("sha256:".len());
+    for folder in [&new, &place.0.join("school")] {
+        let mut found = files(folder, 0);
+        found.retain(|file| file.ends_with(&name));
+        assert_eq!(found.len(), 1);
+        fs::remove_file(&found[0]).unwrap();
+    }
+    let report = follow(&school, &new);
+    assert!(report.taken_back, "{:?} {:?} {:?}", report.became, report.state, report.notes);
+    assert_eq!((report.became, report.works.whole), (Became::Newer(Some(3)), 3));
+    assert!(report.notes.iter().any(|note| note.contains("joined before")), "{:?}", report.notes);
+    assert_eq!(follow(&school, &new).became, Became::Same);
+
+    // It hands the rescue on. Whoever comes new needs the end, and goes on once it is there.
+    let third = place.dir("third");
+    let report = only(school.copy(&third).unwrap());
+    assert_eq!(
+        (report.became, report.state.map(|state| state.0)),
+        (Became::Newer(None), Some(4)),
+        "{:?}",
+        report.notes
+    );
+    let museum = place.library("museum");
+    assert!(matches!(follow_new(&museum, &third).became, Became::Refused(_)));
+    assert_eq!(follow_new(&museum, &two).state.unwrap().0, 2);
+    // The rescued library can be told of it, too, and its next copy is whole.
+    assert_eq!(follow(&school, &two).became, Became::Behind);
+    let whole = place.dir("whole");
+    assert_eq!(only(school.copy(&whole).unwrap()).notes, [] as [&str; 0]);
+    assert_eq!(follow_new(&place.library("late"), &whole).state.unwrap().0, 4);
+    assert_eq!(follow(&museum, &third).state.unwrap().0, 4);
+}
+
 #[test]
 fn a_new_key_goes_on_with_the_same_catalogue() {
     let place = Place::new();
