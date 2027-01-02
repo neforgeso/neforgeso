@@ -6,13 +6,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kernoid_core::Sha256Hash;
-use kernoid_crypt::pq::HybridKeys;
+use kernoid_core::{
+    Sha256Hash,
+    log::{Clock, Event},
+};
+use kernoid_crypt::{
+    pq::HybridKeys,
+    signed::{Signed, device_of},
+};
 use neforgeso_core::{
     DOMAIN,
     follow::{Head, taken as state_of},
     keys::Keys,
-    list,
+    list::{self, State},
 };
 use neforgeso_service::{Added, Became, Condition, Details, Library, Notice, Secrets};
 use neforgeso_store::Folder;
@@ -346,27 +352,38 @@ fn a_refused_state_is_not_forgotten() {
 /// A faulty state goes on from the keeper's own one: the next one repairs it.
 #[test]
 fn the_keeper_repairs_a_state_at_fault() {
-    let place = Place::new();
-    let (keeper, _) = place.kept("keeper", &["Faust", "Emma"]);
-    let stick = place.dir("stick");
-    keeper.copy(&stick).unwrap();
-    let school = place.library("school");
-    follow_new(&school, &stick);
-    let foreign = Foreign::new(&place, &stick);
-    let head = foreign.head();
-    foreign.sign(&head, &[], &head, "Emma");
-    for library in [&school, &keeper] {
-        assert!(matches!(follow(library, &stick).became, Became::Refused(_)));
-        assert_eq!(notices(library), [Notice::Faulty]);
+    for wrong_count in [false, true] {
+        let place = Place::new();
+        let (keeper, _) = place.kept("keeper", &["Faust", "Emma"]);
+        let stick = place.dir("stick");
+        keeper.copy(&stick).unwrap();
+        let school = place.library("school");
+        follow_new(&school, &stick);
+        let foreign = Foreign::new(&place, &stick);
+        let head = foreign.head();
+        if wrong_count {
+            // Nobody can read its entries as they are.
+            let state = State { number: 2, previous: head.id, count: 9, ..head.state.clone() };
+            let time = Clock::new(device_of(foreign.key.verifying())).now(head.signed.event().time.wall_ms);
+            let signed = Signed::sign(Event::new(time, 1, None, &state).unwrap(), &foreign.key).unwrap();
+            foreign.stick.put_signed(&signed).unwrap();
+            foreign.stick.set_state(&foreign.list, Some(&signed.id())).unwrap();
+        } else {
+            foreign.sign(&head, &[], &head, "Emma");
+        }
+        for library in [&school, &keeper] {
+            assert!(matches!(follow(library, &stick).became, Became::Refused(_)));
+            assert_eq!(notices(library), [Notice::Faulty]);
+        }
+        assert!(keeper.publish().unwrap_err().to_string().contains("breaks a rule"));
+        let signed = keeper.resolve().unwrap();
+        assert_eq!((signed.number, signed.works, signed.missing), (3, 2, 0));
+        keeper.copy(&stick).unwrap();
+        assert_eq!(follow(&school, &stick).became, Became::Newer(Some(1)));
+        // Whoever comes new passes over the faulty one.
+        assert_eq!(follow_new(&place.library("new"), &stick).became, Became::Newer(None));
+        assert_eq!((notices(&school), notices(&keeper)), (vec![], vec![]));
     }
-    assert!(keeper.publish().unwrap_err().to_string().contains("breaks a rule"));
-    let signed = keeper.resolve().unwrap();
-    assert_eq!((signed.number, signed.works, signed.missing), (3, 2, 0));
-    keeper.copy(&stick).unwrap();
-    assert_eq!(follow(&school, &stick).became, Became::Newer(Some(1)));
-    // Whoever comes new passes over the faulty one.
-    assert_eq!(follow_new(&place.library("new"), &stick).became, Became::Newer(None));
-    assert_eq!((notices(&school), notices(&keeper)), (vec![], vec![]));
 }
 
 /// A version whose states are missing here stays in mind, and is not called a contradiction.

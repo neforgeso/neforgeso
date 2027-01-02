@@ -768,6 +768,8 @@ fn follow_from<S: Source>(
                         }
                     }
                     Err(_) if unchecked.contains(branch) => {}
+                    // A state at fault before this one was repaired by it. Nobody ever took what it has.
+                    Err(why) if why.breaks_a_rule() && chains.line(id).any(|(before, _)| before == *branch) => {}
                     Err(_) => unchecked.push(*branch),
                 }
             }

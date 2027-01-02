@@ -722,7 +722,14 @@ impl Library {
             // The library may stand where the branches part. Then it goes on from one of them.
             if branches.iter().all(|(id, _)| *id != stood.id) {
                 branches.sort_by_key(|(_, number)| std::cmp::Reverse(*number));
-                let whole = branches.iter().find_map(|(id, _)| follow::head(&self.folder, &keys, id).ok());
+                let mut whole = branches.iter().find_map(|(id, _)| follow::head(&self.folder, &keys, id).ok());
+                // The index or the parts of a state at fault may be of no use. Then the last good entries count, as new ones.
+                if let Some((id, _)) = branches.first().filter(|_| whole.is_none() && faulty)
+                    && let Some(json) = self.folder.signed(id).map_err(Error::msg)?
+                {
+                    let (signed, state) = list::read::<State>(&json, id)?;
+                    whole = Some(Head { id: *id, signed, state, entries: Catalogue::default() });
+                }
                 head = Some(whole.context("nobody has the entries of any branch of the contradiction")?);
             }
         }
