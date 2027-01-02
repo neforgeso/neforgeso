@@ -1817,6 +1817,85 @@ fn write_vectors() {
     let change = w.change_after(&begin, 2, Some(1), 55, 56, Some(&three));
     let name = "a state is void, and the one before it is missing";
     known(name, Some(&two), good.id, &[], (none, &[change]), "taken", (Some(three.id), None));
+    // A state whose `resumes` names an end twice is wrong, whatever is missing behind another end.
+    let lacks = w.publish(1, Some(&one), &["a", "lacks"]);
+    let after = w.publish(1, Some(&lacks), &["a", "lacks", "after"]);
+    w.all.0.remove(&lacks.id);
+    let ends = vec![two.id, after.id, two.id];
+    let twice = w.forge(1, &two, &two.entries, |s| (s.number, s.resumes) = (4, Some(ends)));
+    let change = w.change_after(&begin, 2, Some(1), 57, 58, Some(&of(twice)));
+    let to_two = (Some(two.id), None);
+    let name = "a wrong `resumes`, behind one end something is missing, and a change of key makes that end void";
+    known(name, Some(&one), twice, &[], (none, &[change]), "taken", to_two);
+    let name = "the same, and the reader goes back";
+    known(name, Some(&three), twice, &[], (none, &[change]), "refused", to(&two));
+    let name = "the same without a change, so the reader needs that end";
+    known(name, Some(&one), twice, &[], (none, none), "refused", (None, None));
+    known("the same, and the reader comes new", None, twice, &[], (none, none), "taken", to_two);
+    let ends = vec![twice, two.id, twice];
+    let nested = w.forge(1, &of(twice), &two.entries, |s| (s.number, s.resumes) = (5, Some(ends)));
+    let change = w.change_after(&begin, 2, Some(1), 59, 60, Some(&of(nested)));
+    let name = "the same with a change, and a state after it that is wrong in the same way";
+    known(name, Some(&one), nested, &[], (none, &[change]), "taken", to_two);
+    // An entry changed on the way over a resolution that nobody could take.
+    let side = w.publish(1, Some(&one), &["a", "x"]);
+    let side = w.publish(1, Some(&side), &["a", "x"]);
+    let ends = vec![two.id, side.id];
+    let lost = w.forge(1, &two, &two.entries, |s| (s.number, s.resumes) = (4, Some(ends)));
+    let mut entries = two.entries.clone();
+    entries.entries.insert(entry("x").work, entry("x"));
+    entries.renew(5, Some(&two.entries));
+    for (changed, expect, takes) in [(3, "before the resolution", Some(two.id)), (4, "of the resolution", None)] {
+        let a = entries.entries.get_mut(&entry("a").work).unwrap();
+        a.changed = changed;
+        let repaired = w.forge(1, &of(lost), &entries, |s| s.number = 5);
+        let name = format!("an entry changed after a skipped resolution, with the number {expect}");
+        known(&name, None, repaired, &[], (none, none), "taken", (takes.or(Some(repaired)), None));
+    }
+    let ends = vec![two.id, side.id];
+    entries.entries.get_mut(&entry("a").work).unwrap().changed = 3;
+    for entry in entries.entries.values_mut().filter(|entry| entry.changed == 5) {
+        (entry.changed, entry.rights[0].since) = (4, Some(4));
+    }
+    let lowered = w.forge(1, &two, &entries, |s| (s.number, s.resumes) = (4, Some(ends)));
+    known(
+        "a resolution that changes an entry with a number before its own",
+        None,
+        lowered,
+        &[],
+        (none, none),
+        "taken",
+        to_two,
+    );
+    // Nobody goes back for a state dated ahead, whatever its content is.
+    let ahead = State { number: 4, previous: three.id, count: 9, ..three.state.clone() };
+    let ahead = w.sign(1, &ahead, NOW + 25 * 3_600_000);
+    known(
+        "a state is dated ahead, and its content is at fault",
+        Some(&two),
+        ahead,
+        &[],
+        (none, none),
+        "refused",
+        (None, None),
+    );
+    let change = w.change_after(&begin, 2, Some(1), 61, 62, Some(&of(ahead)));
+    let name = "the same, and a change of key names it as the last state";
+    known(name, Some(&branch), ahead, &[], (none, &[change]), "refused", (None, None));
+    known("the newest state itself is missing", Some(&two), lacks.id, &[], (none, none), "refused", (None, None));
+    // `after` goes on from the missing one and is void, and the new key goes on from it instead of from `last`.
+    let change = w.change_after(&begin, 2, Some(1), 63, 64, Some(&two));
+    let order = w.forge(63, &after, &after.entries, |s| s.keys = Some(change));
+    let name = "the new key goes on from a void state, behind which something is missing";
+    known(name, None, order, &[], (none, &[change]), "taken", to_two);
+    // The faulty state names an end that the state before it leads to. A work of that one was lost before, but nobody stands there.
+    let fewer = w.publish(1, Some(&one), &["a", "l"]);
+    let without = w.forge(1, &fewer, &one.entries, |_| ());
+    let without = neforgeso_core::follow::head(&w.all, &begin, &without).unwrap();
+    let ends = vec![without.id, fewer.id];
+    let wrong = w.forge(1, &without, &one.entries, |s| (s.count, s.resumes) = (9, Some(ends)));
+    let name = "a faulty state names an end in its own line, of which a work was lost";
+    known(name, Some(&one), wrong, &[], (none, none), "taken", (Some(without.id), None));
     // What both changes let count ends with a bad resolution. Its other ends are void, so nothing holds the reader back.
     let ends = vec![fork[0].id, fork[1].id];
     let bad = w.forge(1, &fork[0], &fork[0].entries, |s| (s.number, s.resumes) = (9, Some(ends)));

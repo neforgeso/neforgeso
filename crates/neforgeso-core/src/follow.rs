@@ -182,17 +182,19 @@ struct Chains<'a, S> {
     /// Of each state that counts, the newest one up to it whose number is divisible by 100. Of the others, the lowest
     /// fault in the chain.
     counts: BTreeMap<Sha256Hash, Result<Option<Sha256Hash>, Refused>>,
+    /// States of which it cannot be told whether they count, and why. Only a lenient `read` goes on without them.
+    unknown: BTreeMap<Sha256Hash, Refused>,
 }
 
 impl<'a, S: Source> Chains<'a, S> {
     fn new(source: &'a S, keys: &'a Keys) -> Self {
-        Chains { source, keys, links: BTreeMap::new(), counts: BTreeMap::new() }
+        Chains { source, keys, links: BTreeMap::new(), counts: BTreeMap::new(), unknown: BTreeMap::new() }
     }
 
     /// Reads `tip` and all states it leads to, by `previous` and by `resumes` – or only down to `known`, which was taken
     /// before, if no contradiction was resolved after it.
     fn load(&mut self, tip: &Sha256Hash, known: Option<&Head>) -> Result<(), Refused> {
-        let read = self.read(tip, known);
+        let read = self.read(tip, known, false);
         if read.is_err() {
             // What was read on the way to something missing leads nowhere.
             let Chains { links, counts, .. } = self;
@@ -201,7 +203,7 @@ impl<'a, S: Source> Chains<'a, S> {
         read
     }
 
-    fn read(&mut self, tip: &Sha256Hash, known: Option<&Head>) -> Result<(), Refused> {
+    fn read(&mut self, tip: &Sha256Hash, known: Option<&Head>, lenient: bool) -> Result<(), Refused> {
         // Once there are branches, all is needed down to where they part.
         let (mut open, mut branches) = (vec![(*tip, false)], false);
         while let Some((id, end)) = open.pop() {
@@ -211,6 +213,10 @@ impl<'a, S: Source> Chains<'a, S> {
             let link = match link(self.source, self.keys, &id) {
                 // Without it, the state that names it as an end does not count.
                 Err(Refused::ForeignKey(_)) if end => continue,
+                Err(why) if lenient => {
+                    self.unknown.insert(id, why);
+                    continue;
+                }
                 link => link?,
             };
             let (previous, ends) = (link.state.previous, link.state.resumes.clone());
@@ -228,7 +234,12 @@ impl<'a, S: Source> Chains<'a, S> {
         let mut new: Vec<(u64, Sha256Hash)> = new.map(|(id, link)| (link.state.number, *id)).collect();
         new.sort_unstable();
         for (_, id) in new {
-            let verdict = self.judge(&id, &self.links[&id]);
+            let link = &self.links[&id];
+            let verdict = self.judge(&id, link);
+            if let Some(why) = self.unknown.get(&link.state.previous).filter(|_| verdict.is_ok()) {
+                self.unknown.insert(id, why.clone());
+                continue;
+            }
             self.counts.insert(id, verdict);
         }
         Ok(())
@@ -237,39 +248,9 @@ impl<'a, S: Source> Chains<'a, S> {
     /// Reads what `tip` leads to by `previous`, and the ends named there, as far as they can be had. A state counts unless a
     /// fault shows without those that are missing.
     fn load_line(&mut self, tip: &Sha256Hash) -> Result<(), Refused> {
-        let (mut line, mut next) = (Vec::new(), *tip);
-        while next != self.keys.list() {
-            let link = link(self.source, self.keys, &next)?;
-            line.push((next, link.state.clone()));
-            let previous = link.state.previous;
-            self.links.insert(next, link);
-            next = previous;
-        }
-        // The number of the state before, and whether that one counts.
-        let mut before = (0, true);
-        for (id, state) in line.iter().rev() {
-            let (mut highest, mut all) = (before.0, true);
-            for end in state.resumes.iter().flatten() {
-                if !self.links.contains_key(end)
-                    && let Ok(link) = link(self.source, self.keys, end)
-                {
-                    self.links.insert(*end, link);
-                }
-                match self.links.get(end) {
-                    Some(link) => highest = highest.max(link.state.number),
-                    None => all = false,
-                }
-            }
-            let fits = if all { highest.checked_add(1) == Some(state.number) } else { state.number > highest };
-            let verdict = match &self.links[id].fault {
-                Some(fault) => Err(fault.clone()),
-                None if !fits || !before.1 => Err(Refused::Number(state.number, highest)),
-                None => Ok(None),
-            };
-            before = (state.number, verdict.is_ok());
-            self.counts.insert(*id, verdict);
-        }
-        Ok(())
+        self.read(tip, None, true)?;
+        let last = self.line(tip).last().map_or(*tip, |(_, link)| link.state.previous);
+        if last == self.keys.list() { Ok(()) } else { Err(self.unknown[&last].clone()) }
     }
 
     /// Whether a state counts, when all with a lower number have been judged.
@@ -282,8 +263,13 @@ impl<'a, S: Source> Chains<'a, S> {
             Some(named) => *place > 0 && epochs[*place].ids.contains(named),
             None => *place == 0,
         };
+        // Of a state before this one that cannot be judged, the number and the key may be known all the same.
+        let unknown = self.unknown.contains_key(&state.previous);
         let (before, from, hundred) = if state.previous == self.keys.list() {
             (0, 0, None)
+        } else if unknown {
+            let previous = self.links.get(&state.previous);
+            previous.map_or((0, *place, None), |previous| (previous.state.number, previous.place, None))
         } else {
             let previous = &self.links[&state.previous];
             let counts = self.counts.get(&state.previous).ok_or(Refused::Number(number, previous.state.number))?;
@@ -292,36 +278,42 @@ impl<'a, S: Source> Chains<'a, S> {
         if !named {
             return Err(Refused::Keys(number));
         }
-        let highest = match &state.resumes {
-            None => before,
+        let (highest, all) = match &state.resumes {
+            None => (before, !unknown || self.links.contains_key(&state.previous)),
             Some(ends) => self.highest(ends, state, *place).ok_or(Refused::Resumes(number))?,
         };
-        if highest.checked_add(1) != Some(number) {
+        if if all { highest.checked_add(1) != Some(number) } else { number <= highest } {
             return Err(Refused::Number(number, highest));
         }
         // Between two keys lies exactly the state the change names – also if a key in between never signed one.
         if from > *place || epochs[from + 1..=*place].iter().any(|epoch| epoch.last != Some(state.previous)) {
             return Err(Refused::KeyOrder(number));
         }
-        if state.earlier != hundred {
+        if !unknown && state.earlier != hundred {
             return Err(Refused::Earlier(number));
         }
         Ok(if number.is_multiple_of(100) { Some(*id) } else { hundred })
     }
 
-    /// The highest number among the ends a state resumes; none if they are not as they should be.
-    fn highest(&self, ends: &[Sha256Hash], state: &State, place: usize) -> Option<u64> {
+    /// The highest number among the ends a state resumes, and whether all of them are here; none if they are not as they
+    /// should be.
+    fn highest(&self, ends: &[Sha256Hash], state: &State, place: usize) -> Option<(u64, bool)> {
         let several = (2..=ENDS_MOST).contains(&ends.len()) && BTreeSet::from_iter(ends).len() == ends.len();
         if !several || !ends.contains(&state.previous) {
             return None;
         }
-        let number = |end: &Sha256Hash| {
-            let link = self.links.get(end)?;
+        let (mut highest, mut all) = (0, true);
+        for end in ends {
+            let (link, unknown) = (self.links.get(end), self.unknown.contains_key(end));
             // A branch of an old key is void, and no end of anything.
-            let right = self.counts.get(end)?.is_ok() && (*end == state.previous || link.place == place);
-            right.then_some(link.state.number)
-        };
-        ends.iter().map(number).try_fold(0, |highest, number| Some(highest.max(number?)))
+            let right = link.map_or(unknown, |link| *end == state.previous || link.place == place);
+            if !right || !unknown && !self.counts.get(end)?.is_ok() {
+                return None;
+            }
+            highest = highest.max(link.map_or(0, |link| link.state.number));
+            all &= !unknown;
+        }
+        Some((highest, all))
     }
 
     /// A state and those before it, by `previous` alone, the newest first, as far as they were read.
@@ -496,7 +488,10 @@ impl<'a, S: Source> Chains<'a, S> {
                         if *end == link.state.previous
                             && let Ok(Some(before)) = readable_before(self, end)
                         {
-                            let before = (link.state.number - 1, &before.entries);
+                            // Only what is new is compared with that one: a work gone since is none of a named end.
+                            let mut before = before.entries;
+                            before.entries.retain(|work, _| new.entries.entries.contains_key(work));
+                            let before = (link.state.number - 1, &before);
                             new.entries.check_after(new.state.number, Some(before)).map_err(content)?;
                         }
                         continue;
@@ -665,14 +660,23 @@ fn good_before(
     let mut chains = Chains::new(source, keys);
     if chains.load(tip, None).is_err() {
         chains.load_line(tip)?;
+        // Behind a stranger's key nobody goes back.
+        if let Some(why) = chains.unknown.values().find(|why| matches!(why, Refused::ForeignKey(_))) {
+            return Err(why.clone());
+        }
     }
     let line: Vec<Sha256Hash> = chains.line(tip).map(|(id, _)| id).collect();
     let (mut good, mut unclear) = (None::<(Head, Vec<Sha256Hash>)>, None);
     for id in line.iter().rev().filter(|id| chains.counts[id].is_ok()) {
-        let ahead = chains.links[id].signed.event().time.wall_ms > now_ms.saturating_add(AHEAD_MS);
+        let Link { signed, state, .. } = &chains.links[id];
+        // Whatever its content is.
+        if signed.event().time.wall_ms > now_ms.saturating_add(AHEAD_MS) {
+            unclear = Some(Refused::Future(state.number));
+            continue;
+        }
         let checked = chains.head(id).and_then(|this| {
             let unchecked = chains.check(&this, good.as_ref().map(|(good, _)| good))?;
-            if ahead { Err(Refused::Future(this.state.number)) } else { Ok((this, unchecked)) }
+            Ok((this, unchecked))
         });
         match checked {
             Ok(this) => (good, unclear) = (Some(this), None),
@@ -795,6 +799,92 @@ fn follow_in<S: Source>(
     }
 }
 
+/// What [`reach`] found: the newest state that counts, or is void, and the faulty ones after it. `at` is the list if all are
+/// faulty.
+struct Reached {
+    at: Sha256Hash,
+    void: bool,
+    passed: Option<Refused>,
+    faulty: Vec<State>,
+}
+
+/// Loads `tip`. If something behind it is missing, it goes on from the newest state before it that counts, as long as each one
+/// after that has a fault whatever the missing object says. `content` says whether faults of the content matter, and where the
+/// reader stands: the end of a branch stays one with such a fault.
+fn reach<S: Source>(
+    chains: &mut Chains<S>,
+    tip: &Sha256Hash,
+    known: Option<&Head>,
+    now_ms: u64,
+    void: impl Fn(&Sha256Hash, &Link) -> Result<bool, Refused>,
+    content: Option<Option<&Head>>,
+) -> Result<Reached, Refused> {
+    let mut reached = Reached { at: *tip, void: false, passed: None, faulty: Vec::new() };
+    let Err(missing) = chains.load(tip, known) else { return Ok(reached) };
+    let mut shown = Chains::new(chains.source, chains.keys);
+    if shown.read(tip, None, true).is_err() {
+        return Err(missing);
+    }
+    for (id, link) in shown.line(tip) {
+        reached.at = id;
+        reached.void = void(&id, link)?;
+        if reached.void {
+            return Ok(reached);
+        }
+        let fault = match (shown.counts.get(&id), content) {
+            (Some(Err(why)), _) => Some(why.clone()),
+            (_, Some(base)) if chains.load(&id, known).is_err() => {
+                let before = base.filter(|base| shown.line(&id).any(|(id, _)| id == base.id));
+                let checked = shown.head(&id).and_then(|this| shown.check(&this, before));
+                let ahead = link.signed.event().time.wall_ms > now_ms.saturating_add(AHEAD_MS);
+                checked.err().filter(|why| why.breaks_a_rule() && !ahead)
+            }
+            _ => None,
+        };
+        let Some(why) = fault else {
+            // Nothing may be missing behind the one that is to be taken.
+            return chains.load(&id, known).map(|()| reached).map_err(|_| missing);
+        };
+        reached.passed.get_or_insert(why);
+        reached.faulty.push(link.state.clone());
+    }
+    if shown.links.get(&reached.at).is_none_or(|first| first.state.previous != chains.keys.list()) {
+        return Err(missing);
+    }
+    reached.at = chains.keys.list();
+    Ok(reached)
+}
+
+/// The ends that faulty states name, which could not be loaded, and so on. An error if one of them cannot be judged: then nobody
+/// can say what is a branch. Void ones are none.
+fn named_by<S: Source>(
+    chains: &mut Chains<S>,
+    faulty: &[State],
+    now_ms: u64,
+    void: impl Fn(&Sha256Hash, &Link) -> Result<bool, Refused>,
+) -> Result<Vec<Sha256Hash>, Refused> {
+    let mut left = ENDS_MOST;
+    let mut open: Vec<Sha256Hash> = faulty.iter().flat_map(|state| joined(state, &mut left)).collect();
+    let (mut seen, mut ends) = (BTreeSet::new(), Vec::new());
+    while let Some(end) = open.pop() {
+        if end == chains.keys.list() || !seen.insert(end) {
+            continue;
+        }
+        match link(chains.source, chains.keys, &end) {
+            Err(Refused::ForeignKey(_)) => continue,
+            Err(why) => return Err(why),
+            Ok(link) if void(&end, &link)? => continue,
+            Ok(_) => {}
+        }
+        let reached = reach(chains, &end, None, now_ms, &void, None)?;
+        open.extend(reached.faulty.iter().flat_map(|state| joined(state, &mut left)));
+        if !reached.void && reached.at != chains.keys.list() {
+            ends.push(reached.at);
+        }
+    }
+    Ok(ends)
+}
+
 /// The same for a reader whose own state `base` counts.
 fn follow_from<S: Source>(
     chains: &mut Chains<S>,
@@ -817,36 +907,51 @@ fn follow_from<S: Source>(
         let last = keys.epochs().get(link.place + 1).and_then(|next| next.last.as_ref());
         Ok(beaten || last.map_or(Ok(false), left)?)
     };
-    let mut is_void = void(tip, &first)?;
+    let known = base.as_ref().filter(|_| others.is_empty() && !whole);
+    let mut reached = Reached { at: *tip, void: void(tip, &first)?, passed: None, faulty: Vec::new() };
+    if whole {
+        chains.load(tip, None)?;
+    } else if !reached.void {
+        reached = reach(chains, tip, known, now_ms, void, Some(base.as_ref()))?;
+    }
+    let mut is_void = reached.void;
     if !is_void {
         // The same if it has a fault, and such a state comes before a good one.
-        chains.load(tip, base.as_ref().filter(|_| others.is_empty() && !whole))?;
-        for (id, link) in chains.line(tip).filter(|_| !whole) {
+        for (id, link) in chains.line(&reached.at).filter(|_| !whole) {
             is_void = void(&id, link)?;
             if is_void || chains.counts[&id].is_ok() {
                 break;
             }
         }
     }
-    let void = is_void;
-    if void && !whole && keys.epochs().len() == 1 {
+    if is_void && !whole && keys.epochs().len() == 1 {
         // No change counts, so none says where to go on.
         return Err(Refused::VoidKey(first.state.number));
     }
     // What stands instead of a void state is the one the newest change of key names.
-    let instead = keys.newest().last.filter(|last| void && !whole && *last != keys.list());
-    if void && instead.is_none() || instead.is_some() && instead == base.as_ref().map(|base| base.id) {
+    let instead = keys.newest().last.filter(|last| is_void && !whole && *last != keys.list());
+    if is_void && instead.is_none() || instead.is_some() && instead == base.as_ref().map(|base| base.id) {
         return Ok(Outcome::Behind);
     }
-    let tip = instead.as_ref().unwrap_or(tip);
     // To find where branches part, all of them are needed down to there.
-    chains.load(tip, base.as_ref().filter(|_| others.is_empty() && !whole))?;
+    if let Some(instead) = &instead {
+        reached = reach(chains, instead, known, now_ms, void, Some(base.as_ref()))?;
+        if reached.void {
+            return Ok(Outcome::Behind);
+        }
+    }
+    if let Some(why) = reached.passed.clone().filter(|_| reached.at == keys.list()) {
+        return Err(why);
+    }
+    // Whoever has nothing yet takes one branch, whatever others there are.
+    let missed = if base.is_some() { named_by(chains, &reached.faulty, now_ms, void)? } else { Vec::new() };
+    let tip = &reached.at;
     for other in others {
         chains.load(other, None)?;
     }
 
     // The newest state that counts, and why those after it do not.
-    let mut passed = chains.counts[tip].clone().err();
+    let mut passed = reached.passed.clone().or_else(|| chains.counts[tip].clone().err());
     let mut top = chains.line(tip).find(|(id, _)| chains.counts[id].is_ok()).map(|(id, _)| id);
     if let Some(id) = top.filter(|id| old(chains.links[id].place)) {
         top = standing(source, keys, &id)?;
@@ -896,6 +1001,7 @@ fn follow_from<S: Source>(
     };
     let faulty = chains.line(tip).take_while(|(id, _)| chains.counts[id].is_err());
     let mut ends: Vec<Sha256Hash> = others.iter().flat_map(told).collect();
+    ends.extend(missed.iter().flat_map(told));
     ends.extend(faulty.flat_map(|(_, link)| named(&link.state)));
     // What the own state goes on from is no branch.
     let own: BTreeSet<Sha256Hash> = base.iter().flat_map(|base| chains.line(&base.id)).map(|(id, _)| id).collect();
@@ -915,6 +1021,9 @@ fn follow_from<S: Source>(
             let answers =
                 answers.get_or_insert_with(|| chains.answers(ends.iter().copied().chain([top]), base.as_ref()));
             settled.retain(|end| chains.resumed(id, end) || !chains.answered(answers, id, end));
+        } else {
+            // All of them stand in one line: that is no contradiction, and this state is like any newer one.
+            settled.retain(|end| !chains.line(id).any(|(before, _)| before == **end));
         }
         if let Some(end) = settled.iter().find(|end| !chains.resumed(id, end)) {
             apart.get_or_insert((**end, contradiction(**end, end)));
