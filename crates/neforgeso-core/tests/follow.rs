@@ -1737,6 +1737,86 @@ fn write_vectors() {
     let change = w.change_after(&begin, 2, Some(1), 39, 40, Some(&second));
     let name = "the last state a change names and the one before it have an entry of a later state";
     known(name, Some(&three), second.id, &[], (none, &[change]), "refused", to(&two));
+    // Good is what somebody takes from the newest good state: whoever lost a work stays out until it is there again.
+    let mut fewer = two.entries.clone();
+    fewer.entries.remove(&entry("c").work);
+    let lost = w.forge(1, &two, &fewer, |_| ());
+    let lost = neforgeso_core::follow::head(&w.all, &begin, &lost).unwrap();
+    let on = w.publish(1, Some(&lost), &["a", "b"]);
+    let later = w.publish(1, Some(&on), &["a", "b", "e"]);
+    let change = [41, 43].map(|seed| w.change_after(&begin, 2, Some(1), seed, seed + 1, Some(&later)));
+    let one_change = (none, &change[..1]);
+    let to_good = (Some(two.id), None);
+    known(
+        "a work was lost two states before the last one",
+        Some(&three),
+        later.id,
+        &[],
+        one_change,
+        "refused",
+        to(&two),
+    );
+    known("the same, and two changes name it", Some(&three), later.id, &[], (none, &change), "refused", to(&two));
+    known(
+        "the same, and a reader comes new, for whom no state is at fault",
+        None,
+        later.id,
+        &[],
+        (none, &change),
+        "taken",
+        to_good,
+    );
+    known("the same, and the reader came new before", Some(&on), later.id, &[], (none, &change), "refused", to(&two));
+    known(
+        "the same, and the reader heard of one change first",
+        Some(&two),
+        later.id,
+        &[],
+        (&change[..1], &change),
+        "refused",
+        (None, None),
+    );
+    let again = w.publish(1, Some(&later), &["a", "b", "c", "e"]);
+    let change = w.change_after(&begin, 2, Some(1), 45, 46, Some(&again));
+    known(
+        "the work is there again, and the last state is good",
+        Some(&three),
+        again.id,
+        &[],
+        (none, &[change]),
+        "same",
+        to(&again),
+    );
+    // Nobody can have the entries of a state between: it is passed over.
+    let gap = w.publish(1, Some(&two), &["a", "b", "c", "only between"]);
+    let over = w.publish(1, Some(&gap), &["a", "b", "c", "f"]);
+    let short = w.publish(1, Some(&gap), &["a", "b", "f"]);
+    w.all.0.remove(&gap.state.index);
+    let change = [47, 49]
+        .map(|seed| w.change_after(&begin, 2, Some(1), seed, seed + 1, Some(if seed == 47 { &over } else { &short })));
+    let name = "the entries before the last state are missing, and it is good";
+    known(name, Some(&three), over.id, &[], (none, &change[..1]), "same", to(&over));
+    let name = "the entries before the last state are missing, and it lost a work, so nobody can tell";
+    known(name, Some(&three), short.id, &[], (none, &change[1..]), "refused", (None, None));
+    // A state that `previous` leads to is missing: nobody begins anew for that.
+    let away = w.publish(1, Some(&two), &["a", "b", "c", "away"]);
+    let bad = w.forge(1, &away, &away.entries, |s| s.count = 9);
+    let bad_one = neforgeso_core::follow::stands(&w.all, &begin, &bad);
+    assert!(bad_one, "only its content is at fault");
+    let good = w.publish(1, Some(&away), &["a", "b", "c", "away", "g"]);
+    w.all.0.remove(&away.id);
+    let mut state = good.clone();
+    state.id = bad;
+    let change =
+        [(51, &state), (53, &good)].map(|(seed, last)| w.change_after(&begin, 2, Some(1), seed, seed + 1, Some(last)));
+    let name = "a state before the last one is missing, and the last one is at fault";
+    known(name, Some(&three), bad, &[], (none, &change[..1]), "refused", (None, None));
+    let name = "a state before the last one is missing, and the last one is good";
+    known(name, Some(&three), good.id, &[], (none, &change[1..]), "refused", (None, None));
+    // That a state is void shows from what `last` leads to, whatever is missing behind it.
+    let change = w.change_after(&begin, 2, Some(1), 55, 56, Some(&three));
+    let name = "a state is void, and the one before it is missing";
+    known(name, Some(&two), good.id, &[], (none, &[change]), "taken", (Some(three.id), None));
     // What both changes let count ends with a bad resolution. Its other ends are void, so nothing holds the reader back.
     let ends = vec![fork[0].id, fork[1].id];
     let bad = w.forge(1, &fork[0], &fork[0].entries, |s| (s.number, s.resumes) = (9, Some(ends)));
