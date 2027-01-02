@@ -6,6 +6,7 @@
 //! of key has been followed) and `lock`. Copies get only the first.
 
 mod known;
+mod notice;
 mod secrets;
 mod shelf;
 mod transfer;
@@ -40,6 +41,7 @@ use known::Known;
 pub use neforgeso_core::{catalogue::Entry, work::File as WorkFile};
 pub use neforgeso_epub::{Book as OpenBook, Place, Report as Book, way_out};
 pub use neforgeso_store::Condition;
+pub use notice::Notice;
 pub use secrets::Secrets;
 pub use shelf::{EXIT, Shelf, Unreadable};
 pub use transfer::{Became, Report, Work, Works};
@@ -98,12 +100,19 @@ pub struct Listed {
     pub own: bool,
     pub state: Option<(u64, u64)>,
     pub entries: Vec<Entry>,
-    /// Whether two of its states, or two changes of its key, contradict each other. Then it stands still.
-    pub contradiction: bool,
+    /// What is not as usual about it.
+    pub notices: Vec<Notice>,
     /// The works that do not stand in both of its versions. What they say is not settled yet.
     pub disputed: BTreeSet<Sha256Hash>,
     /// Why it cannot be read.
     pub wrong: Option<String>,
+}
+
+impl Listed {
+    /// Whether nothing newer is taken over, because versions of it or changes of its key contradict each other.
+    pub fn stands_still(&self) -> bool {
+        self.notices.iter().any(|notice| notice.stands_still())
+    }
 }
 
 /// A catalogue in a copy that is not in the library: its id and its name, if it can be read.
@@ -261,17 +270,27 @@ impl Library {
     /// The contradictions of a list that are not settled yet, with what `copy` knows, too. Among them are branches that were
     /// joined while nobody had their entries, if these have turned up and the own state lacks a work.
     fn contradictions(&self, list: &Sha256Hash, copy: &Folder) -> Result<Vec<Contradiction>> {
+        Ok(self.open_ends(list, copy)?.into_iter().map(|(one, _)| one).collect())
+    }
+
+    /// The same, with what each of them is about.
+    fn open_ends(&self, list: &Sha256Hash, copy: &Folder) -> Result<Vec<(Contradiction, Notice)>> {
         let (all, known) = (self.in_mind(list)?, self.known(list)?);
         let ends: Vec<Sha256Hash> = all.iter().map(|one| one.other).collect();
         let found = relations(copy, &self.folder, list, &ends, &known, now_ms());
-        // What cannot be told stays a contradiction.
-        let open = all.into_iter().zip(found).filter(|(_, found)| *found != Relation::Agree);
-        let mut open: Vec<Contradiction> = open.map(|(one, _)| one).collect();
+        let open = all.into_iter().zip(found).filter_map(|(one, found)| match found {
+            Relation::Agree => None,
+            Relation::Contradict(_) => Some((one, Notice::Versions)),
+            Relation::Faulty => Some((one, Notice::Faulty)),
+            // What cannot be told stays a contradiction.
+            Relation::Unclear => Some((one, Notice::Unclear)),
+        });
+        let mut open: Vec<(Contradiction, Notice)> = open.collect();
         for (other, lacking, shared) in
             turned_up(copy, &self.folder, list, &known.unchecked, &known).unwrap_or_default()
         {
-            if lacking > 0 && open.iter().all(|one| one.other != other) {
-                open.push(Contradiction { list: *list, other, shared });
+            if lacking > 0 && open.iter().all(|(one, _)| one.other != other) {
+                open.push((Contradiction { list: *list, other, shared }, Notice::Lacking));
             }
         }
         Ok(open)
@@ -652,11 +671,18 @@ impl Library {
         let own = self.own()?;
         let (founding, _, keys) = self.keys(&own)?;
         ensure!(keys.disputed.is_empty(), "two changes of key contradict each other; the list stands still");
-        let open = self.contradictions(&own, &self.folder)?;
+        let open = self.open_ends(&own, &self.folder)?;
+        let faulty = open.iter().all(|(_, notice)| *notice == Notice::Faulty);
+        let open: Vec<Contradiction> = open.into_iter().map(|(one, _)| one).collect();
         let others: Vec<Sha256Hash> = open.iter().map(|one| one.other).collect();
         // What was joined before needs no second resolution, only the works it turned out to have.
         let led_to = led_to(&self.folder, &own);
         let (late, open): (Vec<_>, Vec<_>) = open.into_iter().partition(|one| led_to.contains(&one.other));
+        ensure!(
+            open.is_empty() || resolve || !faulty,
+            "there is a newer state of the catalogue, and it breaks a rule. If somebody else signed it, change the key: `nefo \
+             key change`. If it is yours, `nefo publish --resolve` repairs it"
+        );
         ensure!(
             open.is_empty() || resolve,
             "two states of the catalogue contradict each other. If somebody else has the key, change it: `nefo key change`. If \
@@ -686,7 +712,10 @@ impl Library {
         let mut entries = head.as_ref().map(|head| head.entries.clone()).unwrap_or_default();
         if let Some(head) = head.as_ref() {
             branches.retain(|(id, _)| *id != head.id);
-            for id in branches.iter().map(|(id, _)| id).chain(late.iter().map(|one| &one.other)) {
+            // A state at fault that goes on from the own one may have lost works of it.
+            let before = stood.as_ref().map(|stood| &stood.id).filter(|id| **id != head.id);
+            let joined = branches.iter().map(|(id, _)| id).chain(late.iter().map(|one| &one.other));
+            for id in joined.chain(before) {
                 match taken(&self.folder, id) {
                     // What the own branch says of a work that stands in both is kept.
                     Ok(other) => {
@@ -753,15 +782,32 @@ impl Library {
                 own: own == Some(list),
                 state: None,
                 entries: Vec::new(),
-                contradiction: false,
+                notices: Vec::new(),
                 disputed: BTreeSet::new(),
                 wrong: None,
             };
             let mut look = || -> Result<()> {
                 let (_, name, keys) = self.keys(&list)?;
                 one.name = name;
-                let open = self.contradictions(&list, &self.folder)?;
-                one.contradiction = !keys.disputed.is_empty() || !open.is_empty();
+                let (open, mut notices): (Vec<_>, Vec<_>) = self.open_ends(&list, &self.folder)?.into_iter().unzip();
+                let known = self.known(&list)?;
+                if !keys.disputed.is_empty() {
+                    notices.push(Notice::Keys);
+                }
+                if !known.unchecked.is_empty() && !notices.contains(&Notice::Lacking) {
+                    notices.push(Notice::Unchecked);
+                }
+                // One that was beaten when it was heard of may count by now.
+                let counting = keys.changes();
+                if known.passed_over.iter().any(|change| !counting.contains(change)) {
+                    notices.push(Notice::KeyNotFollowed);
+                }
+                // Each once, however many branches there are.
+                for notice in notices {
+                    if !one.notices.contains(&notice) {
+                        one.notices.push(notice);
+                    }
+                }
                 if let Some(head) = self.head(&list)? {
                     one.disputed = self.disputed(&head, &open);
                     one.state = Some((head.state.number, head.signed.event().time.wall_ms));
@@ -890,6 +936,9 @@ impl Library {
         self.note_tip(list, &mut known);
         self.set_known(list, known.clone())?;
         let (mut report, keys) = transfer(copy, &self.folder, list, Target::Own, &others, &known, now_ms())?;
+        let mut known = self.known(list)?;
+        known.pass_over(&keys);
+        self.set_known(list, known)?;
         let tip = copy.state(list)?;
         // An end that was joined before can be the newest state there, and turn out to have a work the own one lacks.
         let late = report.became == Became::Behind;

@@ -68,11 +68,11 @@ export interface components {
         };
         /** @description A catalogue. */
         Catalogue: {
-            /** @description Two versions of it, both signed, contradict each other: it stands still. */
-            contradiction: boolean;
             /** @description `sha256:…` */
             id: string;
             name: string;
+            /** @description What is not as usual about it. */
+            notices: components["schemas"]["Notice"][];
             /** @description Whether it is kept on this device. */
             own: boolean;
             /**
@@ -101,6 +101,13 @@ export interface components {
              * @description In bytes.
              */
             size: number;
+        };
+        /** @description Something about a catalogue that whoever reads it should know. */
+        Notice: {
+            /** @description Whether nothing newer is taken over while this lasts. */
+            stands_still: boolean;
+            /** @description What is the matter and what can be done, in English. */
+            text: string;
         };
         /** @description An entry of a table of contents. */
         Place: {
@@ -135,7 +142,7 @@ export interface components {
         Work: {
             /** @description Its authors. */
             by: string[];
-            /** @description Whether the catalogue has two versions, and only the one shown here has this work. */
+            /** @description Whether another version of the catalogue does not have this work, as far as can be told. */
             disputed: boolean;
             /** @description `sha256:…` */
             id: string;

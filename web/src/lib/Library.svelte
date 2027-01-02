@@ -4,6 +4,7 @@
   import type { Catalogue, Work } from "./api";
   import { go, workAddress } from "./route.svelte";
   import { language, plain } from "./show";
+  import Words from "./Words.svelte";
 
   let { all }: { all: Catalogue[] } = $props();
 
@@ -47,15 +48,15 @@
   const again = () => (shown = STEP);
 </script>
 
-{#each all.filter((one) => one.wrong || one.contradiction) as one (one.id)}
-  <p class="wrong" role="alert">
-    {#if one.wrong}
-      The catalogue {one.name || one.id} is not in order: {one.wrong}
-    {:else}
-      There are two versions of the catalogue {one.name}, both signed. Until its keeper settles that, nothing new is taken
-      over; what was here before is here still. Works that only one of them has are marked as disputed.
+{#each all.filter((one) => one.wrong || one.notices.length) as one (one.id)}
+  <section class="notices" class:halted={one.wrong || one.notices.some((notice) => notice.stands_still)} role="status">
+    <h2><bdi>{one.name || one.id}</bdi></h2>
+    {#if one.wrong}<p>This catalogue is not in order and cannot be shown: <Words text={one.wrong} />.</p>{/if}
+    {#each one.notices as notice}<p><Words text={notice.text} /></p>{/each}
+    {#if one.works.some((work) => work.disputed)}
+      <p>Works that another version may not have are marked as disputed. They can be read as before.</p>
     {/if}
-  </p>
+  </section>
 {/each}
 
 {#if all.length === 0}

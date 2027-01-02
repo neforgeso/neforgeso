@@ -82,11 +82,20 @@ struct Catalogue {
     state: Option<u64>,
     /// When that was signed, in milliseconds since 1970.
     signed: Option<u64>,
-    /// Two versions of it, both signed, contradict each other: it stands still.
-    contradiction: bool,
+    /// What is not as usual about it.
+    notices: Vec<Notice>,
     /// Why it cannot be read.
     wrong: Option<String>,
     works: Vec<Work>,
+}
+
+/// Something about a catalogue that whoever reads it should know.
+#[derive(Debug, Serialize, ToSchema)]
+struct Notice {
+    /// What is the matter and what can be done, in English.
+    text: String,
+    /// Whether nothing newer is taken over while this lasts.
+    stands_still: bool,
 }
 
 /// What a catalogue says about a work.
@@ -110,7 +119,7 @@ struct Work {
     rights: Vec<Right>,
     /// Whether the catalogue has marked it as removed.
     removed: bool,
-    /// Whether the catalogue has two versions, and only the one shown here has this work.
+    /// Whether another version of the catalogue does not have this work, as far as can be told.
     disputed: bool,
 }
 
@@ -228,6 +237,11 @@ async fn beside<T: Send + 'static>(
 }
 
 fn catalogue(listed: Listed) -> Catalogue {
+    let notices = listed
+        .notices
+        .iter()
+        .map(|notice| Notice { text: notice.words(listed.own), stands_still: notice.stands_still() });
+    let notices = notices.collect();
     let works = listed.entries.into_iter().map(|entry| {
         let Entry { work, title, by, lang, made, kind, stage, size, rights, more, .. } = entry;
         let rights = rights.into_iter().map(|one| Right {
@@ -256,7 +270,7 @@ fn catalogue(listed: Listed) -> Catalogue {
         own: listed.own,
         state: listed.state.map(|(number, _)| number),
         signed: listed.state.map(|(_, time)| time),
-        contradiction: listed.contradiction,
+        notices,
         wrong: listed.wrong.map(|_| "`nefo list` says why".into()),
         works: works.collect(),
     }

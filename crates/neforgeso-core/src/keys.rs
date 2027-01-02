@@ -38,6 +38,8 @@ pub struct Keys {
     pub late: Vec<Sha256Hash>,
     /// Changes that are not there or cannot be read. They are passed over.
     pub missing: Vec<Sha256Hash>,
+    /// Changes that a recovery key of this list signed, but that do not count.
+    pub passed_over: Vec<Sha256Hash>,
     /// The keys of changes that a recovery key of this list signed, but that do not count. Their states are void.
     void: Vec<HybridVerifyingKey>,
 }
@@ -81,10 +83,11 @@ impl Keys {
             disputed: Vec::new(),
             late: Vec::new(),
             missing,
+            passed_over: Vec::new(),
             void: Vec::new(),
         };
         while keys.step(source, &read_changes, finals) {}
-        keys.void = keys.void_keys(&read_changes);
+        (keys.passed_over, keys.void) = keys.void_keys(&read_changes);
         Ok((signed, founding, keys))
     }
 
@@ -168,15 +171,15 @@ impl Keys {
             || !self.epochs.iter().any(own)
     }
 
-    /// The keys of all changes that do not count, though the recovery key named before signed them – in a change that counts,
+    /// The ids and the keys of all changes that do not count, though the recovery key named before signed them – in a change that counts,
     /// or in another of these.
-    fn void_keys(&self, changes: &[(Signed, KeyChange)]) -> Vec<HybridVerifyingKey> {
+    fn void_keys(&self, changes: &[(Signed, KeyChange)]) -> (Vec<Sha256Hash>, Vec<HybridVerifyingKey>) {
         let counting =
             |id: &Sha256Hash| self.epochs.iter().any(|epoch| epoch.ids.contains(id)) || self.disputed.contains(id);
         let mut open: Vec<_> = changes.iter().filter(|(signed, _)| !counting(&signed.id())).collect();
         let mut named: BTreeSet<(Sha256Hash, Sha256Hash)> =
             self.epochs.iter().flat_map(|epoch| epoch.ids.iter().map(|id| (*id, epoch.recovery))).collect();
-        let mut void = Vec::new();
+        let (mut ids, mut void) = (Vec::new(), Vec::new());
         loop {
             let (found, rest): (Vec<_>, Vec<_>) = open.into_iter().partition(|(signed, change)| {
                 let signer = HybridVerifyingKey(change.signer.0.clone());
@@ -190,10 +193,11 @@ impl Keys {
                     changes.iter().any(|(signed, c)| self.disputed.contains(&signed.id()) && c.key.0 == key.0)
                 };
                 void.retain(|key| !disputed(key));
-                return void;
+                return (ids, void);
             }
             for (signed, change) in found {
                 named.insert((signed.id(), change.recovery));
+                ids.push(signed.id());
                 void.push(HybridVerifyingKey(change.key.0.clone()));
             }
             open = rest;

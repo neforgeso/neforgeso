@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use neforgeso_service::{Became, Library};
+use neforgeso_service::{Became, Library, Notice};
 use serde_json::Value;
 
 mod common;
@@ -98,6 +98,11 @@ fn the_keeper_beats_a_thief_with_the_recovery_code() {
     only(keeper.copy(&stick).unwrap());
     follow(&school, &stick);
     assert_eq!(titles(&school), ["Emma", "Faust", "Odyssey"]);
+    // The thief's change is shown, and holds nothing up.
+    for library in [&keeper, &school] {
+        let listed = library.list().unwrap().0.remove(0);
+        assert!(listed.notices == [Notice::KeyNotFollowed] && !listed.stands_still(), "{:?}", listed.notices);
+    }
     assert_eq!(school.check(None).unwrap().0[0].wrong, None);
 }
 
@@ -114,7 +119,7 @@ fn the_keeper_beats_two_thieves() {
     thief(&place, "two", &sticks[1], &code);
     follow(&keeper, &sticks[0]);
     assert!(matches!(follow(&keeper, &sticks[1]).became, Became::Refused(_)));
-    assert!(keeper.list().unwrap().0[0].contradiction);
+    assert_eq!(keeper.list().unwrap().0[0].notices, [Notice::Keys]);
     // A copy can still be made of what stood before.
     let fresh = place.dir("fresh");
     let report = only(keeper.copy(&fresh).unwrap());
@@ -182,6 +187,7 @@ fn an_old_pair_of_keys_comes_too_late() {
     assert_eq!(report.became, Became::Behind, "{report:?}");
     assert!(!report.taken_back && report.notes.iter().any(|note| note.contains("90 days")), "{report:?}");
     assert_eq!(titles(&late), ["Evil of rescue", "Faust"]);
+    assert_eq!(late.list().unwrap().0[0].notices, [Notice::KeyNotFollowed]);
     assert_eq!(late.check(None).unwrap().0[0].wrong, None);
     drop(rescue);
 }

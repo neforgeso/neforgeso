@@ -199,20 +199,23 @@
           "id",
           "name",
           "own",
-          "contradiction",
+          "notices",
           "works"
         ],
         "properties": {
-          "contradiction": {
-            "type": "boolean",
-            "description": "Two versions of it, both signed, contradict each other: it stands still."
-          },
           "id": {
             "type": "string",
             "description": "`sha256:…`"
           },
           "name": {
             "type": "string"
+          },
+          "notices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Notice"
+            },
+            "description": "What is not as usual about it."
           },
           "own": {
             "type": "boolean",
@@ -277,6 +280,24 @@
             "format": "int64",
             "description": "In bytes.",
             "minimum": 0
+          }
+        }
+      },
+      "Notice": {
+        "type": "object",
+        "description": "Something about a catalogue that whoever reads it should know.",
+        "required": [
+          "text",
+          "stands_still"
+        ],
+        "properties": {
+          "stands_still": {
+            "type": "boolean",
+            "description": "Whether nothing newer is taken over while this lasts."
+          },
+          "text": {
+            "type": "string",
+            "description": "What is the matter and what can be done, in English."
           }
         }
       },
@@ -384,7 +405,7 @@
           },
           "disputed": {
             "type": "boolean",
-            "description": "Whether the catalogue has two versions, and only the one shown here has this work."
+            "description": "Whether another version of the catalogue does not have this work, as far as can be told."
           },
           "id": {
             "type": "string",

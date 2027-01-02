@@ -14,7 +14,7 @@ use neforgeso_core::{
     keys::Keys,
     list,
 };
-use neforgeso_service::{Added, Became, Condition, Details, Library, Secrets};
+use neforgeso_service::{Added, Became, Condition, Details, Library, Notice, Secrets};
 use neforgeso_store::Folder;
 
 mod common;
@@ -137,7 +137,7 @@ fn a_restored_backup_makes_a_contradiction() {
     follow_new(&school, &one);
     let report = follow(&school, &two);
     assert!(matches!(report.became, Became::Contradiction { shared: Some(_), .. }), "{:?}", report.became);
-    assert!(school.list().unwrap().0[0].contradiction);
+    assert!(school.list().unwrap().0[0].stands_still());
     // Nothing new from either side now, also not from the one the school had.
     place.add(&keeper, "Iliad");
     keeper.publish().unwrap();
@@ -155,7 +155,7 @@ fn a_restored_backup_makes_a_contradiction() {
     keeper.copy(&one).unwrap();
     let report = follow(&school, &one);
     assert_eq!((report.became, report.works.whole), (Became::Newer(Some(2)), 4));
-    assert!(!school.list().unwrap().0[0].contradiction);
+    assert!(!school.list().unwrap().0[0].stands_still());
     // Whoever had the other branch comes back, too.
     let report = only(keeper.copy(&two).unwrap());
     assert_eq!((report.became, report.taken_back), (Became::Newer(Some(1)), true));
@@ -197,11 +197,11 @@ fn a_restored_backup_is_joined() {
     let third = place.dir("third");
     only(school.copy(&third).unwrap());
     assert_eq!(follow(&keeper, &third).became, Became::Same);
-    assert!(keeper.list().unwrap().0[0].contradiction);
+    assert!(keeper.list().unwrap().0[0].stands_still());
     assert!(keeper.publish().is_err());
     let signed = keeper.resolve().unwrap();
     assert_eq!((signed.number, signed.works, signed.missing), (4, 5, 0));
-    assert!(!keeper.list().unwrap().0[0].contradiction);
+    assert!(!keeper.list().unwrap().0[0].stands_still());
     // The works themselves are with whoever had the other version.
     assert_eq!(keeper.check(None).unwrap().0[0].works.lacking.len(), 2);
     assert_eq!(follow(&keeper, &two).works.lacking, []);
@@ -214,7 +214,7 @@ fn a_restored_backup_is_joined() {
     assert_eq!((report.became, report.works.whole), (Became::Newer(Some(3)), 5));
     for library in [&school, &museum, &keeper] {
         assert_eq!(titles(library, true), ["Emma", "Faust", "Hamlet", "Hekabe", "Odyssey"]);
-        assert!(!library.list().unwrap().0[0].contradiction);
+        assert!(!library.list().unwrap().0[0].stands_still());
         // The old version, seen again, is nothing new.
         assert_eq!(follow(library, &two).became, Became::Behind);
         assert_eq!(library.check(None).unwrap().0[0].wrong, None);
@@ -260,14 +260,14 @@ fn two_resolutions_do_not_overtake_each_other() {
         assert!(matches!(report.became, Became::Contradiction { .. }), "{:?}", report.became);
         assert_eq!(report.state.unwrap().0, 3);
     }
-    assert!(school.list().unwrap().0[0].contradiction);
+    assert!(school.list().unwrap().0[0].stands_still());
 
     assert!(matches!(follow(&keeper, &two).became, Became::Contradiction { .. }));
     assert_eq!(keeper.resolve().unwrap().number, 5);
     keeper.copy(&one).unwrap();
     for library in [&school, &backup] {
         assert!(matches!(follow(library, &one).became, Became::Newer(_)));
-        assert!(!library.list().unwrap().0[0].contradiction);
+        assert!(!library.list().unwrap().0[0].stands_still());
         assert_eq!(follow(library, &two).became, Became::Behind);
     }
 }
@@ -325,7 +325,7 @@ fn a_refused_state_is_not_forgotten() {
     for _ in 0..2 {
         let report = follow(&school, &one);
         assert!(matches!(report.became, Became::Refused(_)), "{:?}", report.became);
-        assert!(school.list().unwrap().0[0].contradiction);
+        assert!(school.list().unwrap().0[0].stands_still());
     }
 
     // The keeper knows nothing of it and signs another state with the same number.
@@ -340,7 +340,57 @@ fn a_refused_state_is_not_forgotten() {
     assert_eq!(keeper.resolve().unwrap().works, 3);
     keeper.copy(&two).unwrap();
     assert_eq!(follow(&school, &two).became, Became::Newer(Some(1)));
-    assert!(!school.list().unwrap().0[0].contradiction);
+    assert!(!school.list().unwrap().0[0].stands_still());
+}
+
+/// A faulty state goes on from the keeper's own one: the next one repairs it.
+#[test]
+fn the_keeper_repairs_a_state_at_fault() {
+    let place = Place::new();
+    let (keeper, _) = place.kept("keeper", &["Faust", "Emma"]);
+    let stick = place.dir("stick");
+    keeper.copy(&stick).unwrap();
+    let school = place.library("school");
+    follow_new(&school, &stick);
+    let foreign = Foreign::new(&place, &stick);
+    let head = foreign.head();
+    foreign.sign(&head, &[], &head, "Emma");
+    for library in [&school, &keeper] {
+        assert!(matches!(follow(library, &stick).became, Became::Refused(_)));
+        assert_eq!(notices(library), [Notice::Faulty]);
+    }
+    assert!(keeper.publish().unwrap_err().to_string().contains("breaks a rule"));
+    let signed = keeper.resolve().unwrap();
+    assert_eq!((signed.number, signed.works, signed.missing), (3, 2, 0));
+    keeper.copy(&stick).unwrap();
+    assert_eq!(follow(&school, &stick).became, Became::Newer(Some(1)));
+    // Whoever comes new passes over the faulty one.
+    assert_eq!(follow_new(&place.library("new"), &stick).became, Became::Newer(None));
+    assert_eq!((notices(&school), notices(&keeper)), (vec![], vec![]));
+}
+
+/// A version whose states are missing here stays in mind, and is not called a contradiction.
+#[test]
+fn a_version_that_cannot_be_compared() {
+    let place = Place::new();
+    let (keeper, _) = place.kept("keeper", &["Faust"]);
+    copy_all(&place.0.join("keeper"), &place.0.join("backup"));
+    copy_all(&place.0.join("keeper-keys"), &place.0.join("backup-keys"));
+    let (one, two) = (place.dir("one"), place.dir("two"));
+    for (library, work, stick) in [(&keeper, "Emma", &one), (&place.library("backup"), "Hamlet", &two)] {
+        place.add(library, work);
+        library.publish().unwrap();
+        library.copy(stick).unwrap();
+    }
+    let school = place.library("school");
+    follow_new(&school, &one);
+    follow(&school, &two);
+    assert_eq!(notices(&school), [Notice::Versions]);
+    let end = Foreign::new(&place, &two).head().id.hex();
+    fs::remove_file(files(&place.0.join("school"), 0).iter().find(|path| path.ends_with(&end)).unwrap()).unwrap();
+    assert_eq!(notices(&school), [Notice::Unclear]);
+    follow(&school, &two);
+    assert_eq!(notices(&school), [Notice::Versions]);
 }
 
 /// Whoever sees a state that joins two branches badly knows of the other branch from then on.
@@ -373,14 +423,14 @@ fn a_bad_resolution_tells_of_the_other_branch() {
     assert!(matches!(follow(&school, &one).became, Became::Refused(_)));
     let listed = school.list().unwrap().0.remove(0);
     let disputed: Vec<_> = listed.entries.iter().filter(|entry| listed.disputed.contains(&entry.work)).collect();
-    assert_eq!((listed.contradiction, disputed.len()), (true, 1));
+    assert_eq!((listed.stands_still(), disputed.len()), (true, 1));
     assert_eq!(disputed[0].title, "Emma");
 
     // Whoever stands before the branches part goes into none of them, and keeps the bad state in mind as well.
     let report = follow(&museum, &one);
     assert!(matches!(report.became, Became::Contradiction { .. }), "{:?}", report.became);
     assert_eq!(report.state.unwrap().0, 1);
-    assert!(museum.list().unwrap().0[0].contradiction);
+    assert!(museum.list().unwrap().0[0].stands_still());
 }
 
 /// Whoever still stands before the two versions takes neither of them from a stick that names both.
@@ -409,13 +459,13 @@ fn a_stick_that_names_both_versions() {
     // Whoever has nothing yet takes the one and knows of the other.
     let new = place.library("new");
     follow_new(&new, &one);
-    assert!(new.list().unwrap().0[0].contradiction);
+    assert!(new.list().unwrap().0[0].stands_still());
     // The list of branches is only a hint: rubbish in it harms nobody.
     backup.copy(&two).unwrap();
     for path in files(&one, 0).iter().filter(|path| path.ends_with("branches")) {
         for rubbish in ["[]", "{", r#"["sha256:0000000000000000000000000000000000000000000000000000000000000000"]"#] {
             fs::write(path, rubbish).unwrap();
-            assert!(new.list().unwrap().0[0].contradiction);
+            assert!(new.list().unwrap().0[0].stands_still());
             follow(&new, &one);
         }
     }
@@ -469,14 +519,14 @@ fn what_all_branches_share_is_taken() {
             assert_eq!(report.state.unwrap().0, 2);
         }
         let listed = library.list().unwrap().0.remove(0);
-        assert!(listed.contradiction && listed.disputed.is_empty());
+        assert!(listed.stands_still() && listed.disputed.is_empty());
     }
     // A copy of it names both, so whoever takes it learns of them.
     let third = place.dir("third");
     school.copy(&third).unwrap();
     let new = place.library("new");
     assert_eq!(follow_new(&new, &third).state.unwrap().0, 2);
-    assert!(new.list().unwrap().0[0].contradiction);
+    assert!(new.list().unwrap().0[0].stands_still());
 
     // A keeper whose library stands where they part joins both.
     let late = place.library("late");
@@ -488,8 +538,12 @@ fn what_all_branches_share_is_taken() {
     for library in [&school, &new, &keeper, &backup, &place.library("museum"), &place.library("last")] {
         let report = follow(library, &joined);
         assert!(matches!(report.became, Became::Newer(_)), "{:?}", report.became);
-        assert!(!library.list().unwrap().0[0].contradiction);
+        assert!(!library.list().unwrap().0[0].stands_still());
     }
+}
+
+fn notices(library: &Library) -> Vec<Notice> {
+    library.list().unwrap().0.remove(0).notices
 }
 
 fn local(place: &Place, library: &str, file: &str) -> serde_json::Value {
@@ -536,7 +590,8 @@ fn entries_that_turn_up_late_are_compared() {
     assert_eq!((report.became, report.notes.len()), (Became::Newer(Some(2)), 1));
     for (name, library) in [("keeper", &keeper), ("school", &school)] {
         assert_eq!(in_mind(&place, name), (0, 1), "{name}");
-        assert!(!library.list().unwrap().0[0].contradiction);
+        assert_eq!(notices(library), [Notice::Unchecked]);
+        assert!(!library.list().unwrap().0[0].stands_still());
         assert_eq!(follow(library, &stick).became, Became::Same);
     }
 
@@ -544,7 +599,8 @@ fn entries_that_turn_up_late_are_compared() {
     let report = follow(&school, &whole);
     assert!(matches!(report.became, Became::Contradiction { .. }), "{:?}", report.became);
     let listed = school.list().unwrap().0.remove(0);
-    assert!(listed.contradiction && listed.disputed.is_empty());
+    assert!(listed.stands_still() && listed.disputed.is_empty());
+    assert_eq!(notices(&school), [Notice::Lacking]);
     place.add(&keeper, "Iliad");
     keeper.publish().unwrap();
     keeper.copy(&stick).unwrap();
@@ -557,7 +613,7 @@ fn entries_that_turn_up_late_are_compared() {
     keeper.copy(&stick).unwrap();
     assert_eq!(follow(&school, &stick).became, Became::Newer(Some(3)));
     for (name, library) in [("keeper", &keeper), ("school", &school)] {
-        assert!(!library.list().unwrap().0[0].contradiction);
+        assert!(!library.list().unwrap().0[0].stands_still());
         assert_eq!(in_mind(&place, name), (0, 0), "{name}");
     }
 }
@@ -605,7 +661,7 @@ fn a_hundred_branches_are_kept_in_mind() {
     // With the own branch that is 101, so two states join them.
     let signed = keeper.resolve().unwrap();
     assert_eq!((signed.number, signed.works), (5, 102));
-    assert!(!keeper.list().unwrap().0[0].contradiction);
+    assert!(!keeper.list().unwrap().0[0].stands_still());
     // Once there is room again, the one that was not kept counts as soon as somebody names it.
     assert!(matches!(follow(&keeper, &more).became, Became::Contradiction { .. }));
     assert_eq!(in_mind(&place, "keeper").0, 1);

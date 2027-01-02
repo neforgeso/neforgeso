@@ -11,6 +11,9 @@ chapter with their table of contents, texts in Markdown up to 1 MiB as a formatt
 [the limits](epub.md#the-rules) can only be saved. `nefo serve` writes nothing
 and needs no key, so other commands work meanwhile.
 
+If something is the matter with a catalogue, the page says so above the works: two versions that contradict each other, a newer state that breaks a rule, a version that cannot be compared because parts of it are missing, works left out when versions were joined, or a change of its key that contradicts another one or does not count.
+It says whether the catalogue stands still and what helps. `nefo list` says the same.
+
 `--port` takes another port (0: any that is free), `--no-browser` only prints the address.
 
 ## What it protects

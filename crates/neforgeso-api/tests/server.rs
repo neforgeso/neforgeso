@@ -156,6 +156,7 @@ fn a_library_can_be_read() {
         (&catalogues[0]["name"], &catalogues[0]["state"], &catalogues[0]["own"]),
         (&"Test".into(), &2.into(), &true.into())
     );
+    assert_eq!(catalogues[0]["notices"], serde_json::json!([]));
     let works = catalogues[0]["works"].as_array().unwrap();
     assert_eq!(works.len(), 2);
     let entry = works.iter().find(|one| one["id"] == work.to_string()).unwrap();

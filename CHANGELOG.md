@@ -19,6 +19,8 @@ What changes from release to release, newest first. The format follows
 
 ### Fixed
 
+- `nefo list` and the reading page called everything that holds a catalogue up "two versions, both signed". They now say what it is and what helps: a contradiction, a newer state that breaks a rule, a version that cannot be compared, works left out when versions were joined, or two changes of key. A change of key that does not count is shown, too. In the interface, `notices` takes the place of `contradiction`.
+- The keeper could not repair a faulty state that went on from the library's own: `nefo publish` pointed to `--resolve`, and that failed. `nefo publish --resolve` now signs a state with the works of both.
 - After a second program was written from the protocol alone, before any release:
   - A thief with the recovery code alone could make their change of key final by showing the same stick again after 90 days.
   - `nefo copy` onto a prepared stick could leave the keeper's library waiting for a change of key that was only on that stick. Then not even `nefo key change` worked.

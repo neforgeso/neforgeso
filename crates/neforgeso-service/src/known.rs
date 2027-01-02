@@ -8,6 +8,8 @@ use kernoid_core::Sha256Hash;
 use neforgeso_core::keys::Keys;
 use serde::{Deserialize, Serialize};
 
+/// Whoever has a recovery key can sign as many changes as they like. To show that there are some, a few are enough.
+const PASSED_OVER_MOST: usize = 100;
 /// A state dated this long after a change of key was taken makes the change final (protocol, 4.5).
 const FINAL_MS: u64 = 90 * 24 * 60 * 60 * 1000;
 
@@ -21,6 +23,9 @@ pub(crate) struct Known {
     /// state (protocol, 4.4). The first one has been there longest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unchecked: Vec<Sha256Hash>,
+    /// Changes of key that the recovery key signed, but that do not count. They are shown, not followed (protocol, 4.5).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub passed_over: BTreeSet<Sha256Hash>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +43,7 @@ impl Known {
     /// Notes which changes count now. `stands`: the key that signed the state the library has now, and its time. Only a
     /// state dated long after the change shows that the list went on with it; an old stick, seen again, shows nothing.
     pub fn note(&mut self, keys: &Keys, stands: Option<(Sha256Hash, u64)>, now_ms: u64) {
+        self.pass_over(keys);
         let before = std::mem::take(&mut self.changes);
         let place = |key| keys.epochs().iter().position(|epoch| epoch.key.id() == key);
         let stands = stands.and_then(|(key, time)| Some((place(key)?, time)));
@@ -47,6 +53,15 @@ impl Known {
             let went_on = stands.is_some_and(|(place, time)| place >= at && time >= since.saturating_add(FINAL_MS));
             let last_word = known.iter().any(|followed| followed.last_word) || went_on;
             self.changes.extend(epoch.ids.iter().map(|id| (*id, Followed { since, last_word })));
+        }
+    }
+
+    /// Remembers the changes of key that do not count.
+    pub fn pass_over(&mut self, keys: &Keys) {
+        for id in &keys.passed_over {
+            if self.passed_over.len() < PASSED_OVER_MOST {
+                self.passed_over.insert(*id);
+            }
         }
     }
 

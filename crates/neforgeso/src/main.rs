@@ -220,11 +220,9 @@ fn run(nefo: Nefo) -> Result<bool> {
                     continue;
                 }
                 println!("  {}, {}", state(one.state), works(one.entries.len()));
-                if one.contradiction {
+                for notice in &one.notices {
                     fine = false;
-                    println!(
-                        "  Contradiction: there are two versions of it, both signed. New works are not taken over."
-                    );
+                    println!("  {}", notice.words(one.own));
                 }
                 for entry in &one.entries {
                     let disputed = if one.disputed.contains(&entry.work) { " (disputed)" } else { "" };
@@ -358,8 +356,7 @@ fn report(one: &Report, copy: bool) -> bool {
         Became::Behind => println!("  The folder has an older state; the library keeps its own."),
         Became::Contradiction { .. } => {
             fine = false;
-            println!("  Contradiction: there are two versions of it, both signed. Nothing was taken over.");
-            println!("  Ask whoever keeps the catalogue. If that is you: `nefo publish` says what to do.");
+            println!("  Contradiction: it has other signed versions. Nothing was taken over; `nefo list` says more.");
         }
         Became::Unfinished => {
             fine = false;
