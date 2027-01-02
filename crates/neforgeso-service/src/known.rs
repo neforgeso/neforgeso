@@ -17,6 +17,10 @@ pub(crate) struct Known {
     pub changes: BTreeMap<Sha256Hash, Followed>,
     /// The newest state taken of each key: its number and id. A thief's change of key can hide it from the folder.
     pub tips: BTreeMap<Sha256Hash, (u64, Sha256Hash)>,
+    /// Ends of branches that were joined while nobody had their entries. Once they turn up, they are compared with the own
+    /// state (protocol, 4.4). The first one has been there longest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchecked: Vec<Sha256Hash>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

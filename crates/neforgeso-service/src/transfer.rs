@@ -76,6 +76,8 @@ pub struct Report {
     pub works: Works,
     /// What else whoever runs the program should know.
     pub notes: Vec<String>,
+    /// Ends of branches that the state taken settles, but whose entries nobody had.
+    pub(crate) unchecked: Vec<Sha256Hash>,
 }
 
 /// The target's objects, and the source's where the target has none or a damaged one.
@@ -285,9 +287,61 @@ pub(crate) fn keep_branches(
     Ok(())
 }
 
+/// Of ends that were joined without their entries: those whose entries `from` or `to` has now, with how many works of theirs
+/// the state of the list in `to` lacks, and with the last state both lead to. One that does not count any more lacks none.
+pub(crate) fn turned_up(
+    from: &Folder,
+    to: &Folder,
+    list: &Sha256Hash,
+    ends: &[Sha256Hash],
+    known: &Known,
+) -> Result<Vec<(Sha256Hash, usize, Option<Sha256Hash>)>> {
+    if ends.is_empty() {
+        return Ok(Vec::new());
+    }
+    let named = [to, from].into_iter().flat_map(|folder| folder.keys(list).unwrap_or_default());
+    let keys = keys_in(&Both::new(to, from), list, named, known)?.2;
+    let both = Both::new(to, from).knowing(&keys);
+    let Some(mine) = to.state(list)? else { return Ok(Vec::new()) };
+    let (mine, own) = (taken(&both, &mine)?, led_by(&both, list, &mine)?);
+    let mut found = Vec::new();
+    for end in ends {
+        if object::<State>(&both, end).is_ok() && keys.disputed.is_empty() && !follow::stands(&both, &keys, end) {
+            found.push((*end, 0, None));
+        } else if let Ok(there) = taken(&both, end) {
+            let shared = led_by(&both, list, end)?.into_iter().find(|id| own.contains(id));
+            found.push((*end, there.entries.without(&mine.entries).count(), shared));
+        }
+    }
+    Ok(found)
+}
+
+/// The states that `tip` leads to by `previous`, the newest first.
+fn led_by(source: &impl Source, list: &Sha256Hash, tip: &Sha256Hash) -> Result<Vec<Sha256Hash>> {
+    let (mut line, mut next) = (Vec::new(), *tip);
+    while next != *list {
+        line.push(next);
+        next = object::<State>(source, &next)?.1.previous;
+    }
+    Ok(line)
+}
+
 /// The ends of the branches that a state says it joins.
 pub(crate) fn joined(folder: &Folder, state: &Sha256Hash) -> Vec<Sha256Hash> {
     object::<State>(folder, state).ok().and_then(|(_, state)| state.resumes).unwrap_or_default()
+}
+
+/// Those of `ends` that a later one of them leads to, as far as this folder has the states between.
+pub(crate) fn passed_by(folder: &Folder, list: &Sha256Hash, ends: &[Sha256Hash]) -> BTreeSet<Sha256Hash> {
+    let (mut seen, mut before) = (BTreeSet::new(), BTreeSet::new());
+    for end in ends {
+        for (signed, state) in history(folder, list, end, &seen).unwrap_or_default() {
+            seen.insert(signed.id());
+            before.insert(state.previous);
+            before.extend(state.resumes.into_iter().flatten());
+        }
+    }
+    ends.iter().filter(|end| before.contains(end)).copied().collect()
 }
 
 /// The ids of all states this folder has of a list, from its newest one on; none if they cannot be read.
@@ -402,6 +456,7 @@ pub(crate) fn transfer(
         taken_back,
         works,
         notes,
+        unchecked: Vec::new(),
     };
     let keep_keys = || -> Result<()> {
         to.put_signed(&founding)?;
@@ -467,6 +522,7 @@ pub(crate) fn transfer(
     };
     let taken_back = followed.back.is_some();
     let base = followed.back.map_or(mine, |back| back.map(|head| *head));
+    let mut open = Vec::new();
     let (head, became) = match followed.outcome {
         Outcome::Refused(why) => {
             let works = bring_all(from, to, base.as_ref())?;
@@ -508,6 +564,7 @@ pub(crate) fn transfer(
                     "a contradiction was resolved, but the entries of {} are missing. So nobody can tell whether a work got lost",
                     count(unchecked.len(), "branch")
                 ));
+                open = unchecked;
             }
             (Some(*head), Became::Newer(base.map(|base| base.state.number)))
         }
@@ -550,7 +607,7 @@ pub(crate) fn transfer(
     }
     keep_keys()?;
     to.set_state(list, head.as_ref().map(|head| &head.id))?;
-    Ok((report(head.as_ref(), became, taken_back, works, notes), keys))
+    Ok((Report { unchecked: open, ..report(head.as_ref(), became, taken_back, works, notes) }, keys))
 }
 
 fn count(number: usize, what: &str) -> String {

@@ -419,7 +419,196 @@ fn a_stick_that_names_both_versions() {
             follow(&new, &one);
         }
     }
-    assert_eq!(follow(&school, &one).became, Became::Newer(Some(1)));
+    // Nor does it make anybody forget what was heard before.
+    assert!(matches!(follow(&school, &one).became, Became::Contradiction { .. }));
+    assert_eq!(school.list().unwrap().0[0].state.unwrap().0, 1);
+}
+
+/// Branches that part later: everybody who stands before them goes on to what they share, whichever is met first.
+#[test]
+fn what_all_branches_share_is_taken() {
+    let place = Place::new();
+    let (keeper, _) = place.kept("keeper", &["Faust"]);
+    let first = place.dir("first");
+    keeper.copy(&first).unwrap();
+    for late in ["late", "last"] {
+        copy_all(&place.0.join("keeper"), &place.0.join(late));
+        copy_all(&place.0.join("keeper-keys"), &place.0.join(format!("{late}-keys")));
+    }
+    place.add(&keeper, "Emma");
+    keeper.publish().unwrap();
+    copy_all(&place.0.join("keeper"), &place.0.join("backup"));
+    copy_all(&place.0.join("keeper-keys"), &place.0.join("backup-keys"));
+    let backup = place.library("backup");
+    let (one, two) = (place.dir("one"), place.dir("two"));
+    for (library, work, stick) in [(&keeper, "Iliad", &one), (&backup, "Hamlet", &two)] {
+        place.add(library, work);
+        library.publish().unwrap();
+        library.copy(stick).unwrap();
+    }
+    // Two who took one of the branches each, and then heard of the other.
+    let mut both = Vec::new();
+    for (name, here, there) in [("museum", &one, &two), ("archive", &two, &one)] {
+        let library = place.library(name);
+        follow_new(&library, here);
+        assert!(matches!(follow(&library, there).became, Became::Contradiction { .. }));
+        let stick = place.dir(&format!("{name}-stick"));
+        library.copy(&stick).unwrap();
+        both.push(stick);
+    }
+    let school = place.library("school");
+    follow_new(&school, &first);
+    for (library, stick) in [(&school, &both[0]), (&place.library("late"), &both[1])] {
+        let report = follow(library, stick);
+        assert_eq!((report.became, report.state.unwrap().0), (Became::Newer(Some(1)), 2), "{:?}", report.notes);
+        assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
+        // Neither branch is taken alone afterwards, in whatever order they come.
+        for stick in [&one, &two, &both[1], &one] {
+            let report = follow(library, stick);
+            assert!(matches!(report.became, Became::Contradiction { .. }), "{:?}", report.became);
+            assert_eq!(report.state.unwrap().0, 2);
+        }
+        let listed = library.list().unwrap().0.remove(0);
+        assert!(listed.contradiction && listed.disputed.is_empty());
+    }
+    // A copy of it names both, so whoever takes it learns of them.
+    let third = place.dir("third");
+    school.copy(&third).unwrap();
+    let new = place.library("new");
+    assert_eq!(follow_new(&new, &third).state.unwrap().0, 2);
+    assert!(new.list().unwrap().0[0].contradiction);
+
+    // A keeper whose library stands where they part joins both.
+    let late = place.library("late");
+    assert!(late.publish().is_err());
+    let signed = late.resolve().unwrap();
+    assert_eq!((signed.number, signed.works, signed.missing), (4, 4, 0));
+    let joined = place.dir("joined");
+    late.copy(&joined).unwrap();
+    for library in [&school, &new, &keeper, &backup, &place.library("museum"), &place.library("last")] {
+        let report = follow(library, &joined);
+        assert!(matches!(report.became, Became::Newer(_)), "{:?}", report.became);
+        assert!(!library.list().unwrap().0[0].contradiction);
+    }
+}
+
+fn local(place: &Place, library: &str, file: &str) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(place.0.join(library).join(file)).unwrap()).unwrap()
+}
+
+/// The ends a library has in mind: those of contradictions, and those joined without their entries.
+fn in_mind(place: &Place, library: &str) -> (usize, usize) {
+    let known = local(place, library, "known.json");
+    let unchecked = known.as_object().unwrap().values().next().unwrap()["unchecked"].as_array().map_or(0, Vec::len);
+    (local(place, library, "contradictions.json").as_array().unwrap().len(), unchecked)
+}
+
+/// Nobody had the entries of a branch when it was joined. They turn up later, with a work the state does not have.
+#[test]
+fn entries_that_turn_up_late_are_compared() {
+    let place = Place::new();
+    let (keeper, _) = place.kept("keeper", &["Faust"]);
+    let (whole, bare, stick) = (place.dir("whole"), place.dir("bare"), place.dir("stick"));
+    keeper.copy(&whole).unwrap();
+    let foreign = Foreign::new(&place, &whole);
+    let first = foreign.head();
+    let mut with = first.clone();
+    let mut entry = with.entries.entries.values().next().unwrap().clone();
+    (entry.work, entry.title) = (Sha256Hash::of(b"Hamlet"), "Hamlet".into());
+    with.entries.entries.insert(entry.work, entry);
+    let other = foreign.sign(&first, &[], &with, "");
+    copy_all(&whole, &bare);
+    let index = other.state.index.hex();
+    fs::remove_file(files(&bare, 0).iter().find(|path| path.ends_with(&index)).unwrap()).unwrap();
+
+    place.add(&keeper, "Emma");
+    keeper.publish().unwrap();
+    keeper.copy(&stick).unwrap();
+    let school = place.library("school");
+    follow_new(&school, &stick);
+    for library in [&keeper, &school] {
+        assert!(matches!(follow(library, &bare).became, Became::Contradiction { .. }));
+    }
+    let signed = keeper.resolve().unwrap();
+    assert_eq!((signed.number, signed.works, signed.missing), (3, 2, 1));
+    keeper.copy(&stick).unwrap();
+    let report = follow(&school, &stick);
+    assert_eq!((report.became, report.notes.len()), (Became::Newer(Some(2)), 1));
+    for (name, library) in [("keeper", &keeper), ("school", &school)] {
+        assert_eq!(in_mind(&place, name), (0, 1), "{name}");
+        assert!(!library.list().unwrap().0[0].contradiction);
+        assert_eq!(follow(library, &stick).became, Became::Same);
+    }
+
+    // Now they are there. The list stands still for the reader until a state has the work.
+    let report = follow(&school, &whole);
+    assert!(matches!(report.became, Became::Contradiction { .. }), "{:?}", report.became);
+    let listed = school.list().unwrap().0.remove(0);
+    assert!(listed.contradiction && listed.disputed.is_empty());
+    place.add(&keeper, "Iliad");
+    keeper.publish().unwrap();
+    keeper.copy(&stick).unwrap();
+    assert!(matches!(follow(&school, &stick).became, Became::Contradiction { .. }));
+    assert_eq!(school.list().unwrap().0[0].state.unwrap().0, 3);
+
+    // The keeper sees it as well, and the next state has the work. It joins nothing a second time.
+    assert!(matches!(follow(&keeper, &whole).became, Became::Contradiction { .. }));
+    assert_eq!(keeper.publish().unwrap(), (5, 4));
+    keeper.copy(&stick).unwrap();
+    assert_eq!(follow(&school, &stick).became, Became::Newer(Some(3)));
+    for (name, library) in [("keeper", &keeper), ("school", &school)] {
+        assert!(!library.list().unwrap().0[0].contradiction);
+        assert_eq!(in_mind(&place, name), (0, 0), "{name}");
+    }
+}
+
+/// A reader keeps 100 ends in mind. Open ones come before those without entries, and the 101st is not kept.
+#[test]
+fn a_hundred_branches_are_kept_in_mind() {
+    let place = Place::new();
+    let (keeper, _) = place.kept("keeper", &["Faust"]);
+    let (many, more) = (place.dir("many"), place.dir("more"));
+    keeper.copy(&many).unwrap();
+    let foreign = Foreign::new(&place, &many);
+    let first = foreign.head();
+    let branch = |name: &str| {
+        let mut with = first.clone();
+        let mut entry = with.entries.entries.values().next().unwrap().clone();
+        (entry.work, entry.title) = (Sha256Hash::of(name.as_bytes()), name.into());
+        with.entries.entries.insert(entry.work, entry);
+        foreign.sign(&first, &[], &with, "")
+    };
+    let lost = branch("lost");
+    let bare = place.0.join("bare");
+    copy_all(&many, &bare);
+    for folder in [&bare, &many] {
+        let index = lost.state.index.hex();
+        fs::remove_file(files(folder, 0).iter().find(|path| path.ends_with(&index)).unwrap()).unwrap();
+    }
+    place.add(&keeper, "Emma");
+    keeper.publish().unwrap();
+    assert!(matches!(follow(&keeper, &bare).became, Became::Contradiction { .. }));
+    keeper.resolve().unwrap();
+    assert_eq!(in_mind(&place, "keeper"), (0, 1));
+
+    let ends: Vec<Sha256Hash> = (0..100).map(|n| branch(&n.to_string()).id).collect();
+    foreign.stick.set_branches(&foreign.list, &ends).unwrap();
+    assert!(matches!(follow(&keeper, &many).became, Became::Contradiction { .. }));
+    assert_eq!(in_mind(&place, "keeper"), (100, 0));
+    copy_all(&many, &more);
+    let one_more = Foreign::new(&place, &more);
+    one_more.sign(&first, &[], &branch("one more"), "");
+    one_more.stick.set_branches(&one_more.list, &[]).unwrap();
+    assert!(matches!(follow(&keeper, &more).became, Became::Contradiction { .. }));
+    assert_eq!(in_mind(&place, "keeper"), (100, 0));
+
+    // With the own branch that is 101, so two states join them.
+    let signed = keeper.resolve().unwrap();
+    assert_eq!((signed.number, signed.works), (5, 102));
+    assert!(!keeper.list().unwrap().0[0].contradiction);
+    // Once there is room again, the one that was not kept counts as soon as somebody names it.
+    assert!(matches!(follow(&keeper, &more).became, Became::Contradiction { .. }));
+    assert_eq!(in_mind(&place, "keeper").0, 1);
 }
 
 #[test]
